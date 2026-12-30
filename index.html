@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1E1F22" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231E1F22'/%3E%3Cg fill='%23E9C46A'%3E%3Crect x='6' y='7' width='20' height='3'/%3E%3Crect x='6' y='12' width='14' height='3'/%3E%3Crect x='6' y='17' width='17' height='3'/%3E%3Crect x='6' y='22' width='9' height='3'/%3E%3C/g%3E%3C/svg%3E" />
+    <title>Four-Track timing test</title>
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <h1>Four-Track timing test</h1>
+        <p>This checks whether your phone can line up recordings accurately. Use wired headphones. Bluetooth will not work for this.</p>
+      </header>
+
+      <div id="status" class="status" role="status" aria-live="polite">
+        <span id="status-text">Ready</span>
+        <span id="clock" class="clock"></span>
+        <div class="meter" aria-hidden="true"><div id="meter"></div></div>
+        <button id="stop" class="record" type="button" hidden>Stop</button>
+      </div>
+      <div id="notices" role="alert"></div>
+
+      <section aria-labelledby="h-cal">
+        <h2 id="h-cal">1. Measure the delay</h2>
+        <p>Plug in the headphones, set the volume to about half, and hold one earpiece right against the phone's microphone, usually at the bottom edge. You will hear seven chirps.</p>
+        <button id="calibrate" type="button" class="main">Measure delay</button>
+        <p id="cal-result" class="result" hidden></p>
+      </section>
+
+      <section aria-labelledby="h-rec">
+        <h2 id="h-rec">2. Record the click</h2>
+        <p>Keep the earpiece against the microphone. After four count-in clicks, the app records its own click and measures how far out it lands.</p>
+        <div class="row">
+          <button id="rec-short" type="button" class="main">Record 15 seconds</button>
+          <button id="rec-long" type="button">Record 3 minutes</button>
+        </div>
+        <p>Or wear the headphones and clap along. This one is for you to look at and listen to, and does not count towards the checks.</p>
+        <button id="rec-clap" type="button">Clap along</button>
+        <p id="need-cal" class="hint">Measure the delay first.</p>
+      </section>
+
+      <section id="take" aria-labelledby="h-take" hidden>
+        <h2 id="h-take">Last recording</h2>
+        <p id="take-result" class="result"></p>
+        <div class="lanes"><span class="key-click">Click</span><span class="key-take">Recording</span></div>
+        <canvas id="wave" role="img" aria-label="Waveforms of the click and the recording on the same time line"></canvas>
+        <p id="wave-label" class="hint"></p>
+        <div class="row three">
+          <button id="beat-back" type="button" aria-label="Previous beat">Back</button>
+          <button id="view-all" type="button">Show all</button>
+          <button id="beat-next" type="button" aria-label="Next beat">Next</button>
+        </div>
+        <button id="play" type="button">Play click and recording</button>
+      </section>
+
+      <section aria-labelledby="h-checks">
+        <h2 id="h-checks">Checks</h2>
+        <p id="device" class="hint"></p>
+        <ol id="checks"></ol>
+        <button id="copy" type="button">Copy results</button>
+        <p class="hint">Paste them into our chat when you have finished, whether or not they all pass.</p>
+      </section>
+
+      <details>
+        <summary>Settings</summary>
+        <label for="input">Input</label>
+        <select id="input"><option value="">Phone's choice</option></select>
+        <p class="hint">Other inputs appear after you first allow the microphone. Each one needs its own delay measurement.</p>
+
+        <span id="nudge-label" class="label">Fine adjustment</span>
+        <div class="row three" role="group" aria-labelledby="nudge-label">
+          <button id="earlier" type="button">Earlier</button>
+          <output id="nudge">0 ms</output>
+          <button id="later" type="button">Later</button>
+        </div>
+        <p class="hint">Moves new recordings by 1 ms at a time. Leave it at 0 while running the checks.</p>
+
+        <label class="check"><input id="keep" type="checkbox" /> Keep the microphone on between recordings</label>
+        <p class="hint">Leave this off at first. If the checks fail, turn it on and repeat them, because reopening the microphone can change the delay.</p>
+
+        <button id="clear" type="button">Clear results</button>
+      </details>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
