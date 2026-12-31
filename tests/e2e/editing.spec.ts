@@ -256,3 +256,22 @@ test('skips, bookmarks, knobs and faders', async ({ page }) => {
   await expect(state(page)).toHaveText('Playing');
   await page.screenshot({ path: 'test-results/edit-track.png' });
 });
+
+test('the whole mixer fits any laptop window without scrolling', async ({ page }) => {
+  await newSong(page);
+  await putTracks(page, [{ seconds: 20, freq: 200, level: 0.3 }]);
+  for (const [width, height] of [[1366, 625], [1280, 577], [1280, 500], [1536, 730], [1920, 950], [1024, 560], [760, 600], [900, 420], [412, 860], [360, 700]]) {
+    await page.setViewportSize({ width, height });
+    const m = await page.evaluate(() => {
+      const stage = document.querySelector('.stage')!;
+      const all = [...document.querySelectorAll('.recorder button, .fader, .knob, .tape')].map((b) => b.getBoundingClientRect());
+      return {
+        hidden: stage.scrollHeight - stage.clientHeight + document.documentElement.scrollHeight - innerHeight,
+        outside: all.filter((r) => r.bottom > innerHeight + 0.5 || r.right > innerWidth + 0.5 || r.top < 0).length,
+        fader: document.querySelector('.fader')!.getBoundingClientRect().height,
+      };
+    });
+    expect(m, `${width} by ${height}`).toMatchObject({ hidden: 0, outside: 0 });
+    expect(m.fader, `${width} by ${height}`).toBeGreaterThan(100);
+  }
+});

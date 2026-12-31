@@ -228,3 +228,37 @@ input[type='color'] { width: 64px; height: 48px; padding: 0; border: 1.5px solid
 @media (min-width: 900px) {
   dialog { margin: auto; border: 2px solid var(--text); }
 }
+
+/*
+ * Laptops are wide but short, so things that stack on a phone sit side by side here and the
+ * faders get the height that saves.
+ */
+@media (min-width: 700px) {
+  #app:has(.recorder) { max-width: 80rem; }
+  .recorder { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr) auto auto auto; }
+  .recorder > * { grid-column: 1 / -1; }
+  .recorder .top { padding-block: 0.25rem 0; }
+  .tracks { min-height: 0; gap: 12px; padding: 0 0.5rem; }
+  .track {
+    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'name word pan' 'fader fader fader' 'arm mute solo';
+  }
+  .track-name { grid-area: name; border-bottom: 0; }
+  .lane-word { grid-area: word; align-self: center; }
+  .track > .knob { grid-area: pan; margin-right: 0; }
+  .fader-row { grid-area: fader; }
+  .fader { min-height: 0; }
+  .meters { width: 22px; }
+  .arm { grid-area: arm; }
+  .mute-solo { display: contents; }
+  .recorder > .tools { grid-column: 1; align-items: center; padding-block: 0.4rem 0.6rem; }
+  .recorder > .transport { grid-column: 2; }
+  .key { min-height: 60px; }
+  .knobs { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+}
+/* Very short windows give up a little of the tape first. */
+@media (min-width: 700px) and (max-height: 480px) {
+  .tape { height: 40px; }
+  .key { min-height: 48px; }
+}
