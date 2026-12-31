@@ -6,6 +6,7 @@ import { checkClicks, findShifts } from './audio/timing-check';
 import type { TimingReport } from './audio/timing-check';
 import { heardEnough, judge, LONG_SECONDS } from './timing-log';
 import { Store } from './store';
+import type { SavedDelay } from './store';
 import { WaveformView } from './ui/waveform';
 
 const CLICK = { on: true, bpm: 120, beats: 4 };
@@ -26,6 +27,7 @@ let device = store.log.at(-1)?.device ?? '';
 let lastTake: Take | null = null;
 let beat = 1;
 let clipped = false;
+let fresh = false;
 let inputs: string[] = [];
 let wakeLock: WakeLockSentinel | null = null;
 
@@ -55,7 +57,7 @@ function refresh(): void {
   for (const id of ['play', 'input', 'keep', 'earlier', 'later', 'clear']) $(id).disabled = !idle;
   $('need-cal').hidden = store.delay(device) !== null;
   $('nudge').textContent = `${store.nudge(device)} ms`;
-  $<HTMLInputElement>('keep').checked = store.keepMicOpen;
+  $<HTMLInputElement>('keep').checked = store.micStaysOn;
 
   $('device').textContent = device ? `For: ${device}` : 'Nothing measured yet.';
   $('checks').replaceChildren(
@@ -101,6 +103,7 @@ async function prepare(): Promise<void> {
   notice('error', null);
   notice('clip', null);
   notice('devices', null);
+  notice('stale', null);
   clipped = false;
   await engine.start();
   engine.setClick(CLICK);
@@ -128,7 +131,7 @@ async function prepare(): Promise<void> {
 }
 
 function releaseMic(force = false): void {
-  if (force || !store.keepMicOpen) engine.closeMic();
+  if (force || !store.micStaysOn) engine.closeMic();
   void wakeLock?.release();
   wakeLock = null;
 }
@@ -140,10 +143,17 @@ engine.onMicLost = () => {
   if (mode === 'recording') void finish('The microphone stopped, so the recording ended early.');
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && mode === 'recording') void finish('You left the page, so the recording ended early.');
+  if (!document.hidden) return;
+  if (mode === 'recording') void finish('You left the page, so the recording ended early.');
+  else if (mode === 'idle') engine.closeMic();
 });
 
 // ---- calibration ----
+
+/** True if the microphone has stayed open since this delay was measured. */
+function isFresh(saved: SavedDelay): boolean {
+  return saved.session === SESSION && saved.opening === engine.opening;
+}
 
 async function calibrate(): Promise<void> {
   setMode('busy', 'Getting ready');
@@ -155,16 +165,17 @@ async function calibrate(): Promise<void> {
       kind: 'calibration', at: new Date().toISOString(), session: SESSION, device,
       ok: r.ok, problem: r.problem, delayMs: finite(r.delayMs), spreadMs: finite(r.spreadMs),
       eachMs: r.eachMs.map((v) => (v === null ? null : finite(v))),
+      opening: engine.opening, latency: engine.latencyNow(),
       likeness: r.likeness, peak: Math.round(r.peak * 1000) / 1000,
     });
     if (r.ok) {
-      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION });
+      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, opening: engine.opening });
     }
     // Recording with a rough delay shows how the timing moves, which is what we need to find out.
     // It never replaces a good measurement, and the calibration still counts as failed.
     const before = store.delay(device);
     if (r.problem === 'uneven' && (!before || before.rough)) {
-      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, rough: true });
+      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, rough: true, opening: engine.opening });
     }
     const each = $('cal-each');
     each.hidden = !r.eachMs.some((v) => v !== null);
@@ -232,9 +243,12 @@ async function record(kind: Kind): Promise<void> {
       notice('error', `The delay has not been measured for ${device}. Measure it first.`);
       return setMode('idle', 'Ready');
     }
+    notice('stale', isFresh(saved) ? null
+      : 'The microphone has been closed since you last measured, which can move recordings by 10 ms or more. For accurate timing, stop and measure the delay again.');
     wakeLock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
     const rate = engine.sampleRate;
     const seconds = kind === 'long' ? LONG_SECONDS : SHORT_SECONDS;
+    fresh = isFresh(saved);
     recording = { kind, until: seconds * rate };
     const bar = CLICK.beats * ((rate * 60) / CLICK.bpm);
     const delay = ((saved.delayMs - store.nudge(device)) / 1000) * rate;
@@ -252,6 +266,7 @@ async function finish(why: string | null = null): Promise<void> {
   setMode('busy', 'Measuring');
   try {
     const take = await engine.finishRecording();
+    const latency = engine.latencyNow();
     releaseMic(why !== null);
     if (why) notice('error', why);
     if (take.audio.length < engine.sampleRate * 2) {
@@ -273,7 +288,8 @@ async function finish(why: string | null = null): Promise<void> {
         medianMs: finite(report.medianMs), worstMs: finite(report.worstMs),
         startMs: finite(report.startMs), endMs: finite(report.endMs),
         delayMs: finite(store.delay(device)!.delayMs)!, nudgeMs: store.nudge(device),
-        micKeptOpen: store.keepMicOpen, dropouts: take.dropouts,
+        micKeptOpen: store.micStaysOn, dropouts: take.dropouts,
+        freshDelay: fresh, opening: engine.opening, latency,
         shifts: findShifts(report.offsets, rate).slice(0, 60), roughDelay: store.delay(device)!.rough ?? false,
       });
     }
@@ -346,7 +362,7 @@ function stopPlaying(): void {
 
 async function copyResults(): Promise<void> {
   const text = JSON.stringify({
-    version: 3.1,
+    version: 4,
     inputs,
     checks: judge([...store.log], device).map((c) => `${c.state}: ${c.title}. ${c.detail}`),
     device,
@@ -382,8 +398,8 @@ $('copy').onclick = () => void copyResults();
 $('earlier').onclick = () => { store.setNudge(device, store.nudge(device) - 1); refresh(); };
 $('later').onclick = () => { store.setNudge(device, store.nudge(device) + 1); refresh(); };
 $<HTMLInputElement>('keep').onchange = (e) => {
-  store.keepMicOpen = (e.target as HTMLInputElement).checked;
-  if (!store.keepMicOpen) releaseMic();
+  store.micStaysOn = (e.target as HTMLInputElement).checked;
+  if (!store.micStaysOn) releaseMic();
 };
 $('clear').onclick = () => { store.clearLog(); refresh(); };
 

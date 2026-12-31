@@ -61,6 +61,8 @@ export class Engine {
   private capturing = false;
   private waiting: ((m: FromWorklet) => void) | null = null;
   mic: MicInfo | null = null;
+  /** Goes up each time the microphone is opened. */
+  opening = 0;
 
   constructor() {
     navigator.mediaDevices?.addEventListener('devicechange', () => this.onDevicesChanged());
@@ -75,6 +77,16 @@ export class Engine {
     return {
       base: (this.ctx?.baseLatency ?? 0) * 1000,
       output: (this.ctx?.outputLatency ?? 0) * 1000,
+    };
+  }
+
+  /** The browser's own figures while running. Logged to see whether they track the measured delay. */
+  latencyNow(): { outputMs: number | null; inputMs: number | null } {
+    const track = this.stream?.getAudioTracks()[0] as (MediaStreamTrack & { stats?: { latency?: number } }) | undefined;
+    const input = track?.stats?.latency;
+    return {
+      outputMs: this.ctx ? Math.round(this.ctx.outputLatency * 10000) / 10 : null,
+      inputMs: typeof input === 'number' ? Math.round(input * 10) / 10 : null,
     };
   }
 
@@ -140,6 +152,7 @@ export class Engine {
     this.source = this.ctx.createMediaStreamSource(stream);
     this.source.connect(this.node);
     this.micOpenedAt = performance.now();
+    this.opening++;
     this.mic = {
       label: track.label || 'Microphone',
       deviceId: settings.deviceId ?? '',

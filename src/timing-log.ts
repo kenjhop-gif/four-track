@@ -15,6 +15,8 @@ export interface CalibrationEntry {
   /** Added in version 2, so older entries do not have it. */
   eachMs?: (number | null)[];
   likeness?: number[];
+  opening?: number;
+  latency?: { outputMs: number | null; inputMs: number | null };
   peak?: number;
 }
 
@@ -37,6 +39,10 @@ export interface RecordingEntry {
   /** Moments the timing moved, and whether an uneven measurement was used. Added in version 2. */
   shifts?: { at: number; ms: number }[];
   roughDelay?: boolean;
+  /** The microphone stayed open since the delay was measured. */
+  freshDelay?: boolean;
+  opening?: number;
+  latency?: { outputMs: number | null; inputMs: number | null };
 }
 
 export interface ToneEntry {
@@ -99,7 +105,7 @@ function reopen(cals: CalibrationEntry[]): Check {
   const before = good.filter((c) => c.session !== session).at(-1);
   if (!first || !before) return { ...base, state: 'todo', detail: 'Close Chrome fully, reopen, calibrate again' };
   const change = Math.abs(first.delayMs! - before.delayMs!);
-  return { ...base, state: change < 5 ? 'pass' : 'fail', detail: `It changed by ${ms(change)}` };
+  return { ...base, state: change < 5 ? 'pass' : 'fail', detail: change < 5 ? `It changed by ${ms(change)}` : `It changed by ${ms(change)}, so measure each time you open the app` };
 }
 
 function five(recs: RecordingEntry[]): Check {

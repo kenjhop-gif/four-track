@@ -7,19 +7,22 @@ export interface SavedDelay {
   session: string;
   /** The chirps disagreed, so this is only good enough for finding out why. */
   rough?: boolean;
+  /** Which opening of the microphone it was measured on. Reopening can change the delay by over 10 ms. */
+  opening?: number;
 }
 
 interface Saved {
   delays: Record<string, SavedDelay>;
   nudges: Record<string, number>;
   log: Entry[];
-  keepMicOpen: boolean;
+  /** Replaces keepMicOpen, which was off by default and is ignored if saved. */
+  micStaysOn: boolean;
 }
 
 const KEY = 'four-track-timing-v1';
 
 export class Store {
-  private data: Saved = { delays: {}, nudges: {}, log: [], keepMicOpen: false };
+  private data: Saved = { delays: {}, nudges: {}, log: [], micStaysOn: true };
 
   constructor() {
     try {
@@ -33,11 +36,11 @@ export class Store {
   get log(): readonly Entry[] {
     return this.data.log;
   }
-  get keepMicOpen(): boolean {
-    return this.data.keepMicOpen;
+  get micStaysOn(): boolean {
+    return this.data.micStaysOn;
   }
-  set keepMicOpen(on: boolean) {
-    this.data.keepMicOpen = on;
+  set micStaysOn(on: boolean) {
+    this.data.micStaysOn = on;
     this.save();
   }
   delay(device: string): SavedDelay | null {

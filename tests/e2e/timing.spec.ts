@@ -61,6 +61,8 @@ test('measures the delay, then lines up a recording with the click', async ({ pa
   await expect(page.locator('#wave')).toBeVisible();
   await page.screenshot({ path: 'test-results/result.png', fullPage: true });
 
+  expect(entry.freshDelay).toBe(true);
+  await expect(page.locator('#notices')).toBeEmpty();
   await page.click('#tone');
   await expect(status(page)).toHaveText('Tone checked', { timeout: 25_000 });
   await expect(page.locator('#tone-result')).toContainText('No skips');
@@ -78,6 +80,10 @@ test('results survive closing the page, and stopping early is handled', async ({
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await page.reload();
+  await page.click('#rec-short');
+  await expect(page.locator('#notices')).toContainText('measure the delay again', { timeout: 10_000 });
+  await page.click('#stop');
+  await expect(status(page)).toHaveText(/Ready|Recording finished/);
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await expect(page.locator('[data-check=reopen] .state')).not.toHaveText('To do');
