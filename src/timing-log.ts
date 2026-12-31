@@ -37,7 +37,18 @@ export interface RecordingEntry {
   roughDelay?: boolean;
 }
 
-export type Entry = CalibrationEntry | RecordingEntry;
+export interface ToneEntry {
+  kind: 'tone';
+  at: string;
+  session: string;
+  device: string;
+  heard: boolean;
+  level: number;
+  skips: number[];
+  wanderMs: number | null;
+}
+
+export type Entry = CalibrationEntry | RecordingEntry | ToneEntry;
 
 export interface Check {
   id: 'repeat' | 'reopen' | 'five' | 'long';

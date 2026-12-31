@@ -49,7 +49,7 @@ test('measures the delay, then lines up a recording with the click', async ({ pa
   expect(measured).toBeLessThan(400);
 
   await page.click('#rec-short');
-  await expect(status(page)).toHaveText('Recording');
+  await expect(status(page)).toHaveText('Recording', { timeout: 10_000 });
   await expect(page.locator('#stop')).toBeVisible();
   await page.screenshot({ path: 'test-results/recording.png' });
   await expect(status(page)).toHaveText('Recording finished', { timeout: 30_000 });
@@ -60,6 +60,10 @@ test('measures the delay, then lines up a recording with the click', async ({ pa
   expect(Math.abs(entry.medianMs)).toBeLessThan(10);
   await expect(page.locator('#wave')).toBeVisible();
   await page.screenshot({ path: 'test-results/result.png', fullPage: true });
+
+  await page.click('#tone');
+  await expect(status(page)).toHaveText('Tone checked', { timeout: 25_000 });
+  await expect(page.locator('#tone-result')).toContainText('No skips');
 
   await page.click('#play');
   await expect(status(page)).toHaveText('Playing');
@@ -78,7 +82,7 @@ test('results survive closing the page, and stopping early is handled', async ({
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await expect(page.locator('[data-check=reopen] .state')).not.toHaveText('To do');
   await page.click('#rec-long');
-  await expect(status(page)).toHaveText('Recording');
+  await expect(status(page)).toHaveText('Recording', { timeout: 10_000 });
   await page.waitForTimeout(6000);
   await page.click('#stop');
   await expect(status(page)).toHaveText('Recording finished');
@@ -110,14 +114,14 @@ test('a three-minute recording does not drift', async ({ page }) => {
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await page.click('#rec-long');
-  await expect(status(page)).toHaveText('Recording');
+  await expect(status(page)).toHaveText('Recording', { timeout: 10_000 });
   await expect(status(page)).toHaveText('Recording finished', { timeout: 200_000 });
   await expect(page.locator('#notices')).toBeEmpty();
   await expect(page.locator('[data-check=long] .state')).toHaveText('Passed');
 });
 
 test('an unsteady delay is reported chirp by chirp and still allows recording', async ({ page }) => {
-  await loopback(page, 0.1, 5);
+  await loopback(page, 0.1, 8);
   await page.goto('./');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Measured, but uneven', { timeout: 20_000 });
@@ -129,4 +133,11 @@ test('an unsteady delay is reported chirp by chirp and still allows recording', 
   const entry = await page.evaluate(() => JSON.parse(localStorage.getItem('four-track-timing-v1')!).log.at(-1));
   expect(entry.roughDelay).toBe(true);
   expect(entry.found).toBe(entry.expected);
+});
+
+test('a jump soon after the sound starts does not reach the measurement', async ({ page }) => {
+  await loopback(page, 0.1, 2.2);
+  await page.goto('./');
+  await page.click('#calibrate');
+  await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
 });

@@ -26,6 +26,7 @@ let device = store.log.at(-1)?.device ?? '';
 let lastTake: Take | null = null;
 let beat = 1;
 let clipped = false;
+let inputs: string[] = [];
 let wakeLock: WakeLockSentinel | null = null;
 
 const signed = (v: number) => Math.abs(v) < 0.05 ? 'exactly on the click' : `${Math.abs(v).toFixed(1)} ms ${v >= 0 ? 'late' : 'early'}`;
@@ -49,6 +50,7 @@ function refresh(): void {
   const idle = mode === 'idle';
   const ready = idle && store.delay(device) !== null;
   $('calibrate').disabled = !idle;
+  $('tone').disabled = !idle;
   for (const id of ['rec-short', 'rec-long', 'rec-clap']) $(id).disabled = !ready;
   for (const id of ['play', 'input', 'keep', 'earlier', 'later', 'clear']) $(id).disabled = !idle;
   $('need-cal').hidden = store.delay(device) !== null;
@@ -103,11 +105,13 @@ async function prepare(): Promise<void> {
   await engine.start();
   engine.setClick(CLICK);
   const mic = await engine.openMic($<HTMLSelectElement>('input').value || null);
-  const { inputs, outputs } = await engine.devices();
+  const found = await engine.devices();
+  const { outputs } = found;
 
+  inputs = found.inputs.map((d) => d.label);
   const select = $<HTMLSelectElement>('input');
   const chosen = select.value;
-  select.replaceChildren(new Option("Phone's choice", ''), ...inputs.filter((d) => d.deviceId && d.deviceId !== 'default').map((d) => new Option(d.label || 'Unnamed input', d.deviceId)));
+  select.replaceChildren(new Option("Phone's choice", ''), ...found.inputs.filter((d) => d.deviceId && d.deviceId !== 'default').map((d) => new Option(d.label || 'Unnamed input', d.deviceId)));
   select.value = chosen;
 
   const out = outputs.find((d) => d.deviceId === 'default')?.label || outputs.map((d) => d.label).filter(Boolean).join(', ') || 'default output';
@@ -118,6 +122,8 @@ async function prepare(): Promise<void> {
   notice('bluetooth', /bluetooth|airpods|buds|hands-free/i.test(device)
     ? 'This looks like a Bluetooth device. Its delay is long and keeps changing, so overdubs will be unreliable. Use wired headphones.'
     : null);
+  $('status-text').textContent = 'Letting the sound settle';
+  await engine.settle();
   notice('rate', engine.sampleRate !== 48000 ? `The phone is running at ${engine.sampleRate} Hz instead of 48000 Hz.` : null);
 }
 
@@ -185,6 +191,32 @@ function describe(r: CalibrationResult): string {
       return `The measurements differed by ${r.spreadMs.toFixed(1)} ms, so the phone's delay is not steady. You can still record, using the middle value of ${r.delayMs.toFixed(1)} ms.`;
     case null:
       return `The delay is ${r.delayMs.toFixed(1)} ms. The chirps agreed within ${r.spreadMs.toFixed(2)} ms.`;
+  }
+}
+
+// ---- tone ----
+
+async function tone(): Promise<void> {
+  setMode('busy', 'Getting ready');
+  try {
+    await prepare();
+    setMode('busy', 'Playing the tone. Hold the earpiece still.');
+    const r = await engine.checkTone();
+    store.add({
+      kind: 'tone', at: new Date().toISOString(), session: SESSION, device,
+      heard: r.heard, level: finite(r.level) ?? 0, skips: r.skips.slice(0, 40), wanderMs: finite(r.wanderMs),
+    });
+    const line = $('tone-result');
+    line.hidden = false;
+    line.textContent = !r.heard
+      ? 'The tone was not clear enough. Press the earpiece against the microphone, turn the volume up, then try again.'
+      : r.skips.length
+        ? `Sound was dropped or repeated ${r.skips.length} time${r.skips.length > 1 ? 's' : ''} in ten seconds.`
+        : `No skips. The timing drifted smoothly by ${r.wanderMs.toFixed(1)} ms.`;
+    releaseMic();
+    setMode('idle', r.heard ? 'Tone checked' : 'Try again');
+  } catch (e) {
+    fail(e);
   }
 }
 
@@ -314,7 +346,8 @@ function stopPlaying(): void {
 
 async function copyResults(): Promise<void> {
   const text = JSON.stringify({
-    version: 2,
+    version: 3,
+    inputs,
     checks: judge([...store.log], device).map((c) => `${c.state}: ${c.title}. ${c.detail}`),
     device,
     session: SESSION,
@@ -333,6 +366,7 @@ async function copyResults(): Promise<void> {
 }
 
 $('calibrate').onclick = () => void calibrate();
+$('tone').onclick = () => void tone();
 $('rec-short').onclick = () => void record('short');
 $('rec-long').onclick = () => void record('long');
 $('rec-clap').onclick = () => void record('clap');

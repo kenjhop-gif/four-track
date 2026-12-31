@@ -13,7 +13,7 @@
       <header>
         <h1>Four-Track timing test</h1>
         <p>This checks whether your phone can line up recordings accurately. Use wired headphones. Bluetooth will not work for this.</p>
-        <p class="hint">Version 2</p>
+        <p class="hint">Version 3</p>
       </header>
 
       <div id="status" class="status" role="status" aria-live="polite">
@@ -42,6 +42,13 @@
         <p>Or wear the headphones and clap along. This one is for you to look at and listen to, and does not count towards the checks.</p>
         <button id="rec-clap" type="button">Clap along</button>
         <p id="need-cal" class="hint">Measure the delay first.</p>
+      </section>
+
+      <section aria-labelledby="h-tone">
+        <h2 id="h-tone">3. Check for skips</h2>
+        <p>Keep the earpiece against the microphone, not your ear. The app plays a steady tone for ten seconds and checks that nothing is dropped or repeated.</p>
+        <button id="tone" type="button">Play tone</button>
+        <p id="tone-result" class="result" hidden></p>
       </section>
 
       <section id="take" aria-labelledby="h-take" hidden>

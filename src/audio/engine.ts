@@ -4,6 +4,8 @@ import type { ClickSettings } from './tape-core';
 import type { FromWorklet, ToWorklet } from './messages';
 import { makeTestSignal, measureDelay } from './calibration';
 import type { CalibrationResult } from './calibration';
+import { checkTone, makeTone } from './tone-check';
+import type { ToneReport } from './tone-check';
 
 export interface Take {
   audio: Float32Array;
@@ -33,6 +35,11 @@ export interface Status {
 export class UserError extends Error {}
 
 const FINISH_TIMEOUT_MS = 3000;
+/**
+ * On the first phone tested, the delay jumped by 40 ms about 2 seconds after the sound started,
+ * then held. So nothing is measured or recorded until the microphone has been open this long.
+ */
+const SETTLE_MS = 3500;
 
 type PlaybackCounters = {
   playbackStats?: { underrunEvents?: number };
@@ -49,6 +56,7 @@ export class Engine {
   private node: AudioWorkletNode | null = null;
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private micOpenedAt = 0;
   private suppliedBlocks = 0;
   private capturing = false;
   private waiting: ((m: FromWorklet) => void) | null = null;
@@ -131,6 +139,7 @@ export class Engine {
     this.stream = stream;
     this.source = this.ctx.createMediaStreamSource(stream);
     this.source.connect(this.node);
+    this.micOpenedAt = performance.now();
     this.mic = {
       label: track.label || 'Microphone',
       deviceId: settings.deviceId ?? '',
@@ -138,6 +147,11 @@ export class Engine {
       rate: settings.sampleRate ?? null,
     };
     return this.mic;
+  }
+
+  async settle(): Promise<void> {
+    const left = this.micOpenedAt + SETTLE_MS - performance.now();
+    if (left > 0) await new Promise((r) => setTimeout(r, left));
   }
 
   closeMic(): void {
@@ -161,12 +175,19 @@ export class Engine {
   }
 
   async calibrate(): Promise<CalibrationResult> {
-    const signal = makeTestSignal(this.sampleRate);
+    return measureDelay(await this.playAndCapture(makeTestSignal(this.sampleRate)), this.sampleRate);
+  }
+
+  async checkTone(): Promise<ToneReport> {
+    return checkTone(await this.playAndCapture(makeTone(this.sampleRate)), this.sampleRate);
+  }
+
+  private async playAndCapture(signal: Float32Array): Promise<Float32Array> {
     const capture = new Float32Array(signal.length);
     const seconds = signal.length / this.sampleRate;
     const reply = this.next('probe', seconds * 1000 + FINISH_TIMEOUT_MS);
     this.post({ type: 'probe', signal, capture }, [signal.buffer, capture.buffer]);
-    return measureDelay((await reply).capture, this.sampleRate);
+    return (await reply).capture;
   }
 
   /** Records from `from` (negative for a count-in) until finishRecording(). */
