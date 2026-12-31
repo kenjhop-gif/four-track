@@ -5,10 +5,10 @@ import { explain, Recorder } from './recorder';
 import { newSong, nextName, songLength } from './storage/songs';
 import type { Song } from './storage/songs';
 import { openStorage } from './storage/storage';
-import { applyBackground } from './theme/apply';
+import { applyColours } from './theme/apply';
 import { ask, askName, h } from './ui/dom';
 import { recorderView } from './ui/recorder-view';
-import { colourSheet, measureSheet, settingsSheet, trackSheet } from './ui/sheets';
+import { colourSheet, measureSheet, mixerSheet, settingsSheet, trackSheet } from './ui/sheets';
 import { songsView } from './ui/songs-view';
 
 const app = document.getElementById('app')!;
@@ -17,7 +17,7 @@ const storage = openStorage();
 const rec = new Recorder(storage);
 let songs: Song[] = [];
 
-const paint = () => applyBackground(rec.song?.background ?? prefs.background);
+const paint = () => applyColours(rec.song?.background ?? prefs.background, rec.song?.lines ?? prefs.lines);
 paint();
 
 function message(text: string, action?: { label: string; run: () => void }): void {
@@ -98,8 +98,9 @@ async function showSong(song: Song): Promise<void> {
       if (name) rec.edit((s) => (s.name = name));
     })(),
     track: (i) => trackSheet(rec, i),
+    mixer: (page) => mixerSheet(rec, page),
     menu: () => void (async () => {
-      const answer = await ask(song.name, '', [{ key: 'colour', label: 'Background colour' }, { key: 'settings', label: 'Settings' }]);
+      const answer = await ask(song.name, '', [{ key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
       if (answer === 'colour') colourSheet(rec, () => { paint(); view.update(); });
       if (answer === 'settings') await settingsSheet(rec, () => { paint(); view.update(); });
     })(),

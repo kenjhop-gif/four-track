@@ -19,12 +19,18 @@ export interface Track {
   reverb: number;
 }
 
-/** What a track held before the last recording or clear. */
+/** What tracks held before the last recording, clear or merge. */
 export interface Undo {
   label: string;
+  tracks: UndoTrack[];
+}
+
+export interface UndoTrack {
   track: number;
   file: string | null;
   length: number;
+  /** Settings to put back too. Only a merge changes any. */
+  settings?: Pick<Track, 'level' | 'pan' | 'nudgeMs' | 'solo' | 'mute'>;
 }
 
 export interface Song {
@@ -37,6 +43,8 @@ export interface Song {
   speed: number;
   /** null means use the app's default colour. */
   background: string | null;
+  /** Colour of outlines and waveforms. null means use the app's choice. */
+  lines: string | null;
   loop: { on: boolean; start: number; end: number };
   click: { on: boolean; bpm: number; beats: number; countInBars: 0 | 1 | 2; level: number };
   tracks: Track[];
@@ -63,6 +71,7 @@ export function newSong(name: string, now = new Date()): Song {
     sampleRate: RATE,
     speed: 1,
     background: null,
+    lines: null,
     loop: { on: false, start: 0, end: 0 },
     click: { on: false, bpm: 120, beats: 4, countInBars: 1, level: 0.7 },
     tracks: Array.from({ length: TRACK_COUNT }, (_, i) => ({
@@ -101,7 +110,7 @@ export function isAudible(song: Song, track: number): boolean {
 /** Swaps in new audio for a track and remembers the old audio for Undo. */
 export function replaceTrack(song: Song, track: number, file: string | null, length: number, label: string): void {
   const t = song.tracks[track];
-  song.undo = { label, track, file: t.file, length: t.length };
+  song.undo = { label, tracks: [{ track, file: t.file, length: t.length }] };
   t.file = file;
   t.length = length;
 }
@@ -109,15 +118,63 @@ export function replaceTrack(song: Song, track: number, file: string | null, len
 export function undo(song: Song): Undo | null {
   const u = song.undo;
   if (!u) return null;
-  song.tracks[u.track].file = u.file;
-  song.tracks[u.track].length = u.length;
+  for (const { track, file, length, settings } of u.tracks) Object.assign(song.tracks[track], { file, length }, settings);
   song.undo = null;
   return u;
 }
 
+/** Tracks that can go into a merge: anything with sound on it that is not muted. */
+export function canMerge(t: Track): boolean {
+  return !!t.file && !t.mute;
+}
+
+/** Moves the merged audio into `to` and empties the other sources. Undo puts all of it back. */
+export function applyMerge(song: Song, from: number[], to: number, file: string, length: number): void {
+  const touched = [...new Set([...from, to])];
+  song.undo = {
+    label: `Merged ${from.length} tracks`,
+    tracks: touched.map((track) => {
+      const { file, length, level, pan, nudgeMs, solo, mute } = song.tracks[track];
+      return { track, file, length, settings: { level, pan, nudgeMs, solo, mute } };
+    }),
+  };
+  for (const i of touched) Object.assign(song.tracks[i], { file: null, length: 0, nudgeMs: 0, solo: false });
+  // Levels are already in the audio, so the result plays as it is.
+  Object.assign(song.tracks[to], { file, length, level: 1, pan: 0, mute: false });
+}
+
+/** Adds one track into a mix. `shift` moves it later, in samples. */
+export function addToMix(mix: Float32Array, audio: Float32Array, level: number, shift: number): void {
+  const end = Math.min(mix.length, audio.length + shift);
+  for (let i = Math.max(0, shift); i < end; i++) mix[i] += audio[i - shift] * level;
+}
+
+export const MIN_BPM = 40;
+export const MAX_BPM = 240;
+
+/** Samples in one beat. */
+export function beatLength(song: Song): number {
+  return (RATE * 60) / song.click.bpm;
+}
+
+/** The nearest beat when the metronome is on, otherwise the nearest tenth of a second. */
+export function snap(song: Song, at: number): number {
+  const step = song.click.on ? beatLength(song) : RATE / 10;
+  return Math.round(Math.round(at / step) * step);
+}
+
+/** A first guess at a loop: four bars from the playhead's bar, or without a metronome the whole song. */
+export function defaultLoop(song: Song, position: number, limit: number): { start: number; end: number } {
+  const length = songLength(song);
+  if (!song.click.on && length >= RATE) return { start: 0, end: length };
+  const bar = song.click.on ? beatLength(song) * song.click.beats : RATE * 2;
+  const first = Math.max(0, Math.min(Math.floor(position / bar), Math.floor(limit / bar) - 4));
+  return { start: Math.round(first * bar), end: Math.round((first + 4) * bar) };
+}
+
 /** Files the song still needs. Anything else in its folder can go. */
 export function filesInUse(song: Song): Set<string> {
-  return new Set([...song.tracks.map((t) => t.file), song.undo?.file].filter((f): f is string => !!f));
+  return new Set([...song.tracks.map((t) => t.file), ...(song.undo?.tracks.map((t) => t.file) ?? [])].filter((f): f is string => !!f));
 }
 
 /**
@@ -152,6 +209,15 @@ export function peaksOf(audio: Float32Array): Float32Array {
   return out;
 }
 
+/** Songs saved by the first version remember a single track. */
+function readUndo(raw: unknown): Undo | null {
+  const u = raw as Partial<Undo & UndoTrack> | null | undefined;
+  if (!u || typeof u.label !== 'string') return null;
+  if (Array.isArray(u.tracks)) return { label: u.label, tracks: u.tracks };
+  if (typeof u.track !== 'number') return null;
+  return { label: u.label, tracks: [{ track: u.track, file: u.file ?? null, length: u.length ?? 0 }] };
+}
+
 /** Checks a saved song before trusting it. Returns null if it cannot be used. */
 export function parseSong(text: string): Song | null {
   let raw: Partial<Song>;
@@ -167,7 +233,7 @@ export function parseSong(text: string): Song | null {
     ...base,
     ...raw,
     tracks: raw.tracks.map((t, i) => ({ ...base.tracks[i], ...t })),
-    undo: raw.undo ?? null,
+    undo: readUndo(raw.undo),
   } as Song;
 }
 

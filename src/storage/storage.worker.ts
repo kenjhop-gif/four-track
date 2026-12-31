@@ -1,5 +1,5 @@
 import type { Reply, Request, StorageApi } from './protocol';
-import { filesInUse, mergeTake, newSong, parseSong, peaksOf } from './songs';
+import { addToMix, filesInUse, mergeTake, newSong, parseSong, peaksOf } from './songs';
 import type { PendingTake, Song } from './songs';
 
 /**
@@ -53,6 +53,8 @@ async function writeAudio(dir: FileSystemDirectoryHandle, name: string, audio: F
     handle.close();
   }
 }
+
+const freshName = (track: number) => `track${track + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
 
 function closeTake(): void {
   takeFile?.close();
@@ -139,7 +141,7 @@ const api: Async<StorageApi> = {
     const saved = await readAudio(await takeDir, 'take.f32');
     const fresh = saved.subarray(start - info.start, end - info.start);
     const merged = mergeTake(old ? await readAudio(dir, old) : new Float32Array(0), fresh, start);
-    const file = `track${info.track + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
+    const file = freshName(info.track);
     await writeAudio(dir, file, merged);
     return { file, length: merged.length };
   },
@@ -149,6 +151,18 @@ const api: Async<StorageApi> = {
     take = null;
     const dir = await takeDir;
     for (const name of ['take.json', 'take.f32']) await dir.removeEntry(name).catch(() => {});
+  },
+
+  async mix(id, to, parts, limit) {
+    const dir = await songDir(id);
+    let length = 0;
+    for (const p of parts) length = Math.max(length, (await (await dir.getFileHandle(p.file)).getFile()).size / BYTES + p.shift);
+    const mix = new Float32Array(Math.min(limit, Math.floor(length)));
+    // One at a time, so only one source is in memory along with the result.
+    for (const p of parts) addToMix(mix, await readAudio(dir, p.file), p.level, p.shift);
+    const file = freshName(to);
+    await writeAudio(dir, file, mix);
+    return { file, length: mix.length };
   },
 
   async pending() {

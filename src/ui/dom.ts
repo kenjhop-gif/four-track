@@ -20,6 +20,8 @@ const PATHS = {
   play: 'M7 4.5l12 7.5-12 7.5z',
   stop: 'M6 6h12v12H6z',
   undo: 'M4 9h10a5 5 0 010 10H9M4 9l4-4M4 9l4 4',
+  loop: 'M17 3l3 3-3 3M20 6H8a4 4 0 00-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 004-4v-1',
+  click: 'M8 4h8l3 16H5zM12 15l5-9',
   plus: 'M12 5v14M5 12h14',
 } as const;
 
@@ -88,4 +90,48 @@ export function slider(label: string, min: number, max: number, step: number, va
     change(v);
   };
   return h('div', { className: 'slider' }, h('span', { textContent: label }), out, input);
+}
+
+export interface Page {
+  name: string;
+  title: string;
+  build: () => Node[];
+}
+
+/** A panel with several pages, changed by its tabs or by swiping sideways. */
+export function pagedSheet(pages: Page[], first: number): HTMLDialogElement {
+  let at = first;
+  const s = sheet('', '');
+  const heading = s.el.querySelector('h2')!;
+  const tabs = pages.map((p, i) => {
+    const b = h('button', { type: 'button', textContent: p.name });
+    b.onclick = () => show(i);
+    return b;
+  });
+  const bar = h('div', { className: 'tabs', attrs: { role: 'group', 'aria-label': 'Panels' } }, ...tabs);
+  const content = h('div', { className: 'page' });
+  s.body.replaceChildren(bar, content);
+  function show(i: number): void {
+    at = i;
+    heading.textContent = pages[i].title;
+    tabs.forEach((b, n) => b.setAttribute('aria-pressed', String(n === i)));
+    content.replaceChildren(...pages[i].build());
+  }
+  let from: { x: number; y: number } | null = null;
+  s.el.addEventListener('touchstart', (e) => {
+    // A drag on a slider belongs to the slider.
+    const usable = e.touches.length === 1 && !(e.target as Element).closest('input');
+    from = usable ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  s.el.addEventListener('touchend', (e) => {
+    if (!from) return;
+    const x = e.changedTouches[0].clientX - from.x;
+    const y = e.changedTouches[0].clientY - from.y;
+    from = null;
+    if (Math.abs(x) < 60 || Math.abs(x) < Math.abs(y) * 2) return;
+    const next = at + (x < 0 ? 1 : -1);
+    if (next >= 0 && next < pages.length) show(next);
+  }, { passive: true });
+  show(first);
+  return s.el;
 }

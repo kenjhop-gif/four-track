@@ -99,7 +99,7 @@ describe('tape', () => {
     expect(sim.tape.takeEnd).toBe(0);
   });
 
-  it('silences only the track being replaced, and only while recording', () => {
+  it('silences only the track being replaced, until its new audio is ready', () => {
     const tape = new TapeCore(RATE, 2);
     for (const t of [0, 1]) tape.setTrackBlock(t, 0, new Float32Array(tape.blockSize).fill(0.5));
     tape.setTakeBlock(0, new Float32Array(tape.takeBlockSize));
@@ -108,8 +108,12 @@ describe('tape', () => {
     tape.record(500, 1);
     tape.process(null, out, new Float32Array(128));
     expect([out[0][5], out[1][5]]).toEqual([0.5, 0]);
-    tape.stopRecording();
-    tape.process(null, out, new Float32Array(128));
+    tape.punchOut();
+    for (let i = 0; i < 10; i++) tape.process(null, out, new Float32Array(128));
+    expect(tape.takeFinished).toBe(true);
+    expect([out[0][5], out[1][5]]).toEqual([0.5, 0]);
+    tape.release();
+    for (let i = 0; i < 10; i++) tape.process(null, out, new Float32Array(128));
     expect([out[0][5], out[1][5]]).toEqual([0.5, 0.5]);
   });
 
@@ -183,4 +187,116 @@ describe('tape', () => {
     expect(Math.abs(report.worstMs)).toBeLessThan(1000 / RATE);
     expect(Math.abs(report.endMs - report.startMs)).toBeLessThan(0.001);
   }, 60_000);
+
+  it('counts in, then records from exactly the chosen place', () => {
+    const sim = new Loopback(7201);
+    sim.tape.setClick(CLICK);
+    sim.tape.play(2 * BEAT);
+    sim.tape.record(7201, 0, { at: 6 * BEAT });
+    sim.run(3.9 * BEAT);
+    expect(sim.tape.beganAt).toBe(-1);
+    sim.run(4 * BEAT);
+    expect(sim.tape.beganAt).toBe(6 * BEAT);
+    sim.tape.stop();
+    sim.run(9600);
+    expect(sim.tape.takeStart).toBe(6 * BEAT);
+    for (const e of errors(sim.take(8 * BEAT), [6, 7])) expect(Math.abs(e)).toBeLessThan(1);
+  });
+
+  it('captures nothing if stopped during the count-in', () => {
+    const sim = new Loopback(7201);
+    sim.tape.play(-4 * BEAT);
+    sim.tape.record(7201, 0, { at: 0 });
+    sim.run(2 * BEAT);
+    sim.tape.stop();
+    sim.run(9600);
+    expect([sim.tape.takeFinished, sim.tape.takeEnd, sim.tape.beganAt]).toEqual([true, 0, -1]);
+  });
+
+  it('punches in and out with the sound heard at each press', () => {
+    const delay = 7201;
+    const sim = new Loopback(delay);
+    sim.tape.setClick(CLICK);
+    sim.tape.play(0);
+    sim.run(4 * BEAT);
+    const pressedIn = sim.tape.position;
+    sim.tape.record(delay, 0, { asHeard: true });
+    sim.run(2 * RATE);
+    const pressedOut = sim.tape.position;
+    sim.tape.punchOut();
+    sim.run(1280);
+    expect([sim.tape.takeFinished, sim.tape.playing]).toEqual([true, true]);
+    expect([sim.tape.takeStart, sim.tape.takeEnd]).toEqual([pressedIn - delay, pressedOut - delay]);
+    for (const e of errors(sim.take(8 * BEAT), [4, 5, 6])) expect(Math.abs(e)).toBeLessThan(1);
+  });
+
+  it('waits for the loop to come round, then records exactly one pass', () => {
+    const delay = 4801;
+    const sim = new Loopback(delay);
+    sim.tape.setClick(CLICK);
+    sim.tape.setLoop({ on: true, start: 2 * BEAT, end: 5 * BEAT });
+    sim.tape.play(3 * BEAT);
+    sim.run(1280);
+    sim.tape.record(delay, 0, { at: 2 * BEAT });
+    sim.run(1.8 * BEAT);
+    expect(sim.tape.beganAt).toBe(-1);
+    sim.run(3.4 * BEAT + delay);
+    expect(sim.tape.takeFinished).toBe(true);
+    expect([sim.tape.beganAt, sim.tape.takeStart, sim.tape.takeEnd]).toEqual([2 * BEAT, 2 * BEAT, 5 * BEAT]);
+    for (const e of errors(sim.take(6 * BEAT), [2, 3, 4])) expect(Math.abs(e)).toBeLessThan(1);
+  });
+
+  it('fades the old audio out on a punch-in and the new audio in afterwards', () => {
+    const tape = new TapeCore(RATE, 1);
+    tape.setTrackBlock(0, 0, new Float32Array(tape.blockSize).fill(0.5));
+    tape.setTakeBlock(0, new Float32Array(tape.takeBlockSize));
+    const heard: number[] = [];
+    const run = (blocks: number) => {
+      for (let i = 0; i < blocks; i++) {
+        const out = new Float32Array(128);
+        tape.process(null, [out], new Float32Array(128));
+        heard.push(...out);
+      }
+    };
+    tape.play(0);
+    run(20);
+    tape.record(500, 0, { asHeard: true });
+    run(40);
+    expect(heard.at(-1)).toBe(0);
+    tape.punchOut();
+    run(10);
+    tape.release();
+    run(20);
+    expect(heard.at(-1)).toBe(0.5);
+    for (let i = 1; i < heard.length; i++) expect(Math.abs(heard[i] - heard[i - 1])).toBeLessThan(0.002);
+  });
+
+  it('loops for five minutes without a click or any drift', () => {
+    const tape = new TapeCore(RATE, 1);
+    // 220.7 Hz does not fit the loop a whole number of times, so a bare join would jump.
+    const step = (2 * Math.PI * 220.7) / RATE;
+    const block = new Float32Array(tape.blockSize);
+    for (let i = 0; i < block.length; i++) block[i] = Math.sin(i * step);
+    tape.setTrackBlock(0, 0, block);
+    const start = 1.234 * RATE;
+    const end = 3.111 * RATE;
+    tape.setLoop({ on: true, start, end });
+    tape.setClick({ ...CLICK, on: false });
+    tape.play(start);
+    const out = new Float32Array(128);
+    const click = new Float32Array(128);
+    let last = Math.sin(start * step);
+    let worst = 0;
+    const blocks = (300 * RATE) / 128;
+    for (let b = 0; b < blocks; b++) {
+      tape.process(null, [out], click);
+      for (let i = 0; i < 128; i++) {
+        worst = Math.max(worst, Math.abs(out[i] - last));
+        last = out[i];
+      }
+    }
+    // No step larger than the sound itself makes, allowing for the two sounds crossing over.
+    expect(worst).toBeLessThan(step * 1.2);
+    expect(tape.position).toBe(start + ((300 * RATE) % (end - start)));
+  });
 });

@@ -1,5 +1,12 @@
 import type { PendingTake, Song } from './songs';
 
+export interface MixPart {
+  file: string;
+  level: number;
+  /** In samples, later if positive. */
+  shift: number;
+}
+
 /** Everything the storage worker can do. Each runs to completion before the next begins. */
 export interface StorageApi {
   list(): Song[];
@@ -14,6 +21,8 @@ export interface StorageApi {
   /** Merges the take with what the track held. The take is kept until takeClear(). */
   takeMerge(start: number, end: number, old: string | null): { file: string; length: number };
   takeClear(): void;
+  /** Mixes tracks into one new file. Nothing else changes. */
+  mix(id: string, to: number, parts: MixPart[], limit: number): { file: string; length: number };
   /** A take left behind when the app closed, with how much of it was saved. */
   pending(): (PendingTake & { end: number }) | null;
 }

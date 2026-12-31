@@ -19,6 +19,9 @@ export const MAX_SPEED = 2;
 /** Input samples needed either side of the point being written, at the slowest speed. */
 const WRITE_MARGIN = KERNEL_HALF / MIN_SPEED + 1;
 
+/** Joins between one sound and another cross over for this long, so they do not click. */
+const FADE_SECONDS = 0.01;
+
 const HISTORY = 1 << 16;
 const HISTORY_MASK = HISTORY - 1;
 const RING = 1 << 8;
@@ -28,6 +31,18 @@ export interface ClickSettings {
   on: boolean;
   bpm: number;
   beats: number;
+  /** 1 if left out. */
+  level?: number;
+}
+
+export interface RecordOptions {
+  /** Capture starts when the playhead reaches this place. Left out, it starts at once. */
+  at?: number;
+  /**
+   * Start with the sound now arriving at the microphone, which belongs a little earlier on the
+   * tape. For punching in during playback, where the player acts on what they hear.
+   */
+  asHeard?: boolean;
 }
 
 export interface Loop {
@@ -103,6 +118,14 @@ export class TapeCore {
   private openBlock = -1;
   /** The track being replaced. It stays silent while the recording runs. */
   private armed = -1;
+  /** Keeps that track silent after the recording, until its new audio has been supplied. */
+  private held = false;
+  private armedGain = 1;
+  private readonly fade: number;
+  private playedFrom = 0;
+  private began = false;
+  /** Where capture began, once it has. The caller resets it to -1. */
+  beganAt = -1;
   /** How far each track is shifted later, in samples. */
   private readonly offsets: Float64Array;
 
@@ -132,6 +155,7 @@ export class TapeCore {
     this.maxLength = sampleRate * MAX_SECONDS;
     this.takeBlockSize = sampleRate * TAKE_BLOCK_SECONDS;
     this.trackPeaks = new Float32Array(trackCount);
+    this.fade = Math.round(sampleRate * FADE_SECONDS);
     this.offsets = new Float64Array(trackCount);
     const blocks = MAX_SECONDS / BLOCK_SECONDS;
     this.tracks = Array.from({ length: trackCount }, () => new Array<Float32Array | null>(blocks).fill(null));
@@ -169,8 +193,8 @@ export class TapeCore {
     if (this.takeActive) return false;
     const start = Math.max(0, Math.round(loop.start));
     const end = Math.min(this.maxLength, Math.round(loop.end));
-    // A loop must be longer than the furthest the playhead can move in one frame.
-    this.loop = { on: loop.on && end - start > MAX_SPEED, start, end };
+    // Shorter than this there is no room for the join.
+    this.loop = { on: loop.on && end - start >= this.fade * 2, start, end };
     return true;
   }
 
@@ -182,6 +206,7 @@ export class TapeCore {
 
   play(from = this.position): void {
     this.position = from;
+    this.playedFrom = this.frame;
     this.playing = true;
   }
 
@@ -191,20 +216,27 @@ export class TapeCore {
   }
 
   /**
-   * Start capturing from this frame. `delay` is the round-trip delay in samples and may be
-   * fractional. With the loop on, one pass is captured and playback then continues.
+   * Start a take. `delay` is the round-trip delay in samples and may be fractional. With the
+   * loop on, one pass is captured and playback then continues.
    */
-  record(delay: number, track = -1): boolean {
+  record(delay: number, track = -1, { at, asHeard = false }: RecordOptions = {}): boolean {
     if (this.takeActive) return false;
     this.armed = track;
+    this.held = false;
     this.openBlock = -1;
     this.doneBlock = -1;
     this.delay = Math.min(this.sampleRate, Math.max(0, delay));
     this.tail = Math.ceil(this.delay) + WRITE_MARGIN + 1;
-    this.recordFrom = this.frame;
+    if (at !== undefined) this.recordFrom = this.frame + Math.ceil(this.distanceTo(at) / this.speed);
+    else if (asHeard) this.recordFrom = Math.max(this.playedFrom, this.frame - Math.floor(this.delay));
+    else this.recordFrom = this.frame;
     this.recordUntil = this.loop.on
-      ? this.frame + Math.ceil((this.loop.end - this.loop.start) / this.speed)
+      ? this.recordFrom + Math.ceil((this.loop.end - this.loop.start) / this.speed)
       : Infinity;
+    // Starting from a standstill there is nothing to fade out.
+    this.armedGain = this.frame === this.playedFrom && this.recordFrom <= this.frame ? 0 : 1;
+    this.began = false;
+    this.beganAt = -1;
     this.takeStart = Infinity;
     this.takeEnd = 0;
     this.lostSamples = 0;
@@ -213,9 +245,28 @@ export class TapeCore {
     return true;
   }
 
+  /** How far the playhead must travel to reach a place, going round the loop if it has passed it. */
+  private distanceTo(at: number): number {
+    if (this.position <= at) return at - this.position;
+    const { on, start, end } = this.loop;
+    if (on && this.position < end && at >= start) return end - this.position + (at - start);
+    this.position = at;
+    return 0;
+  }
+
   /** Sound already on its way to the microphone is still captured before the take finishes. */
   stopRecording(): void {
     if (this.takeActive) this.recordUntil = Math.min(this.recordUntil, this.frame);
+  }
+
+  /** Ends the take with the sound now arriving, and keeps playing. */
+  punchOut(): void {
+    if (this.takeActive) this.recordUntil = Math.min(this.recordUntil, Math.max(this.recordFrom, this.frame - Math.floor(this.delay)));
+  }
+
+  /** Lets the recorded track be heard again. Called once its new audio is in place. */
+  release(): void {
+    this.held = false;
   }
 
   /** Play a test signal and record the input on the same clock. Used for calibration. */
@@ -238,12 +289,19 @@ export class TapeCore {
       this.ring[this.frame & RING_MASK] = sample;
 
       let monitor = 0;
+      if (this.takeActive && !this.began && this.frame >= this.recordFrom && this.recordFrom < this.recordUntil) {
+        this.began = true;
+        this.held = true;
+        const from = this.recordFrom === this.frame ? this.position : this.history[this.recordFrom & HISTORY_MASK];
+        this.beganAt = Math.max(0, Math.ceil(from));
+      }
       if (this.playing) {
         const at = this.position;
         this.history[this.frame & HISTORY_MASK] = at;
+        this.armedGain = Math.min(1, Math.max(0, this.armedGain + (this.held ? -1 : 1) / this.fade));
         for (let t = 0; t < trackOut.length; t++) {
-          const silent = t === this.armed && this.takeActive && this.frame < this.recordUntil;
-          const v = silent ? 0 : this.readTrack(this.tracks[t], at - this.offsets[t]);
+          const gain = t === this.armed ? this.armedGain : 1;
+          const v = gain === 0 ? 0 : gain * this.readLooped(this.tracks[t], at, this.offsets[t]);
           trackOut[t][i] = v;
           const size = Math.abs(v);
           if (size > this.trackPeaks[t]) this.trackPeaks[t] = size;
@@ -322,6 +380,18 @@ export class TapeCore {
     return sum * band;
   }
 
+  /**
+   * Just before the loop's end, the sound leading up to its start fades in over the top. By the
+   * time the playhead jumps back, both sides of the join are the same sound.
+   */
+  private readLooped(blocks: (Float32Array | null)[], at: number, offset: number): number {
+    const v = this.readTrack(blocks, at - offset);
+    const { on, start, end } = this.loop;
+    if (!on || at >= end || at < end - this.fade) return v;
+    const mix = 1 - (end - at) / this.fade;
+    return v * (1 - mix) + this.readTrack(blocks, at - (end - start) - offset) * mix;
+  }
+
   private readTrack(blocks: (Float32Array | null)[], at: number): number {
     const whole = Math.floor(at);
     const band = this.speed > 1 ? 1 / this.speed : 1;
@@ -348,6 +418,6 @@ export class TapeCore {
     const sound = ((beat % bar) + bar) % bar === 0 ? this.clickHigh : this.clickLow;
     const i = Math.floor(offset);
     if (i + 1 >= sound.length) return 0;
-    return sound[i] + (sound[i + 1] - sound[i]) * (offset - i);
+    return (sound[i] + (sound[i + 1] - sound[i]) * (offset - i)) * (this.click.level ?? 1);
   }
 }

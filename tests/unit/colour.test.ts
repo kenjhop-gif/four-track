@@ -17,6 +17,17 @@ describe('colours', () => {
       }
     }
   });
+  it('keep any line colour visible, and exact when it already is', () => {
+    for (const bg of named) {
+      for (const lines of many) {
+        const t = makeTheme(bg, lines);
+        for (const on of [t.bg, t.panel]) expect(contrast(t.edge, on), `${lines} on ${bg}`).toBeGreaterThanOrEqual(3);
+        expect([t.wave, t.accent]).toEqual([t.edge, t.edge]);
+      }
+    }
+    expect(makeTheme('#1E1F22', '#FFB000').edge).toBe('#FFB000');
+    expect(makeTheme('#1E1F22', '#1E1F22').edge).not.toBe('#1E1F22');
+  });
   it('keeps white readable on the record red', () => {
     expect(contrast('#FFFFFF', RECORD)).toBeGreaterThanOrEqual(4.5);
   });

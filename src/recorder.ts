@@ -1,12 +1,13 @@
 import { Engine, UserError } from './audio/engine';
-import type { Status } from './audio/engine';
+import type { Status, Take } from './audio/engine';
 import type { CalibrationResult } from './audio/calibration';
+import type { RecordOptions } from './audio/tape-core';
 import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './audio/tape-core';
 import { prefs } from './prefs';
 import { Store } from './store';
 import { StorageError } from './storage/storage';
 import type { Storage } from './storage/storage';
-import { isAudible, PEAK_STEP, RATE, replaceTrack, songLength, TRACK_COUNT, undo } from './storage/songs';
+import { applyMerge, beatLength, defaultLoop, isAudible, PEAK_STEP, RATE, replaceTrack, songLength, TRACK_COUNT, undo } from './storage/songs';
 import type { Song, Track } from './storage/songs';
 
 export type Mode = 'idle' | 'busy' | 'playing' | 'recording';
@@ -16,6 +17,7 @@ const SAVE_DELAY_MS = 300;
 const MAX_LENGTH = MAX_SECONDS * RATE;
 /** Shorter than this is a slip of the finger, not a recording. */
 const SHORTEST = RATE / 5;
+export const SHORTEST_LOOP = RATE / 4;
 const SESSION = crypto.randomUUID();
 
 /** Everything the recorder screen does, without any of its appearance. */
@@ -47,10 +49,22 @@ export class Recorder {
   private saveTimer = 0;
   private wakeLock: WakeLockSentinel | null = null;
   private delayUsed = 0;
+  /** Set from the end of a recording until it is safely in its song. */
   private saving: Promise<void> | null = null;
+  /** Why the recording ended, when it was not the user's doing. */
+  private why: string | null = null;
+  /** True once nothing is waiting in the working copy, so a recording may reuse it. */
+  private takeFree = false;
+  /** The microphone opening for which the user chose to record without measuring again. */
+  private accepted = '';
+  /** Where the last playback started from. */
+  private passFrom = 0;
+  /** Where recording will begin, while counting in or waiting for the loop. */
+  beginsAt = 0;
 
   constructor(private readonly storage: Storage) {
     this.engine.onStatus = (s) => this.tick(s);
+    this.engine.onBegan = (at) => this.began(at);
     this.engine.onMicLost = () => {
       if (this.mode === 'recording') void this.stop('The microphone stopped, so the recording ended early. Everything up to then is saved.');
     };
@@ -58,6 +72,11 @@ export class Recorder {
       if (this.engine.mic) this.engine.closeMic();
       if (this.mode === 'recording') void this.stop('Something was plugged in or unplugged, so the recording ended early. Everything up to then is saved.');
     };
+  }
+
+  /** True while changes to the tape would upset a recording that is running or being saved. */
+  get locked(): boolean {
+    return this.mode === 'recording' || this.mode === 'busy' || !!this.saving;
   }
 
   // ---- songs ----
@@ -75,8 +94,8 @@ export class Recorder {
 
   async close(): Promise<void> {
     if (this.mode === 'recording') await this.stop();
-    await this.saving;
     if (this.mode === 'playing') this.pause();
+    await this.saving;
     this.engine.closeMic();
     await this.saveNow();
     this.song = null;
@@ -114,14 +133,64 @@ export class Recorder {
   }
 
   async undo(): Promise<void> {
-    if (!this.song || this.mode !== 'idle') return;
-    let track = -1;
-    this.edit((s) => (track = undo(s)?.track ?? -1));
-    if (track < 0) return;
-    await this.loadPeaks(track);
+    if (!this.song || this.mode !== 'idle' || this.locked) return;
+    let tracks: number[] = [];
+    this.edit((s) => (tracks = undo(s)?.tracks.map((t) => t.track) ?? []));
+    for (const t of tracks) await this.loadPeaks(t);
     await this.saveNow();
     this.position = Math.min(this.position, songLength(this.song));
     this.onChange();
+  }
+
+  /** Combines tracks into one. The sources go only once the result is saved. */
+  async merge(from: number[], to: number): Promise<void> {
+    const song = this.song;
+    if (!song || this.mode !== 'idle' || this.locked) return;
+    this.set('busy', 'Merging');
+    try {
+      const parts = from.map((i) => {
+        const t = song.tracks[i];
+        return { file: t.file!, level: t.level, shift: Math.round((t.nudgeMs / 1000) * RATE) };
+      });
+      const { file, length } = await this.storage.mix(song.id, to, parts, MAX_LENGTH);
+      this.edit((s) => applyMerge(s, from, to, file, length));
+      for (const t of new Set([...from, to])) await this.loadPeaks(t);
+      await this.saveNow();
+      this.onNotice('cleared', `The tracks are merged into ${song.tracks[to].name}. Tap Undo to separate them again.`);
+    } catch (e) {
+      this.report(e);
+    }
+    this.set('idle', '');
+  }
+
+  toggleClick(): void {
+    if (this.locked) return;
+    this.edit((s) => (s.click.on = !s.click.on));
+  }
+
+  toggleLoop(): void {
+    if (this.locked || !this.song) return;
+    this.edit((s) => {
+      s.loop.on = !s.loop.on;
+      if (s.loop.on && s.loop.end - s.loop.start < SHORTEST_LOOP) Object.assign(s.loop, defaultLoop(s, this.position, MAX_LENGTH));
+    });
+    // Past the end of the loop the tape would play on and never come back.
+    if (this.song.loop.on && this.position >= this.song.loop.end) this.seek(this.song.loop.start);
+  }
+
+  /** Moves one end of the loop, keeping it at least a quarter of a second long. */
+  setLoopEnd(which: 'start' | 'end', at: number): void {
+    if (this.locked) return;
+    this.edit(({ loop }) => {
+      if (which === 'start') {
+        loop.start = Math.min(Math.max(0, at), MAX_LENGTH - SHORTEST_LOOP);
+        loop.end = Math.max(loop.end, loop.start + SHORTEST_LOOP);
+      } else {
+        loop.end = Math.min(MAX_LENGTH, Math.max(SHORTEST_LOOP, at));
+        loop.start = Math.min(loop.start, loop.end - SHORTEST_LOOP);
+      }
+    });
+    if (this.mode === 'playing' && this.song!.loop.on && this.position >= this.song!.loop.end) this.seek(this.song!.loop.start);
   }
 
   /** Puts a recording that was cut off by the app closing back into its song. */
@@ -136,6 +205,7 @@ export class Recorder {
     await this.storage.save(structuredClone(song));
     // Only now is the recording safe in its song, so only now can the working copy go.
     await this.storage.takeClear();
+    this.takeFree = true;
   }
 
   private async loadPeaks(track: number): Promise<void> {
@@ -153,10 +223,18 @@ export class Recorder {
 
   // ---- transport ----
 
+  /** The furthest place the playhead can be put. */
+  private reach(song: Song): number {
+    return Math.max(songLength(song), song.loop.on ? song.loop.end : 0);
+  }
+
   seek(position: number): void {
-    if (this.mode === 'recording' || this.mode === 'busy' || !this.song) return;
-    this.position = Math.round(Math.min(songLength(this.song), Math.max(0, position)));
-    if (this.mode === 'playing') this.engine.play(this.position);
+    if (this.locked || !this.song) return;
+    this.position = Math.round(Math.min(this.reach(this.song), Math.max(0, position)));
+    if (this.mode === 'playing') {
+      this.passFrom = this.position;
+      this.engine.play(this.position);
+    }
     this.onChange();
   }
 
@@ -176,7 +254,9 @@ export class Recorder {
       await this.engine.start();
       await this.loadTape(song);
       if (this.abandoned(song)) return;
-      if (this.position >= songLength(song)) this.position = 0;
+      const { on, start, end } = song.loop;
+      if (on ? this.position >= end : this.position >= songLength(song)) this.position = on ? start : 0;
+      this.passFrom = this.position;
       this.engine.play(this.position);
       this.set('playing', 'Playing');
     } catch (e) {
@@ -186,105 +266,195 @@ export class Recorder {
 
   pause(): void {
     this.engine.stop();
+    this.position = Math.max(0, this.position);
     this.set('idle', '');
   }
 
+  /**
+   * The record button. When stopped it starts a recording, after the count-in if there is one.
+   * During playback it punches in, and during a recording it punches out and plays on.
+   */
   async record(): Promise<void> {
+    if (this.mode === 'recording') {
+      // Before the first sample there is nothing to keep, so this cancels.
+      if (this.live) void this.punchOut();
+      else void this.stop();
+      return;
+    }
+    if (this.mode === 'playing' && !this.saving) await this.punchIn();
+    else if (this.mode === 'idle' && !this.saving) await this.recordFromStopped();
+  }
+
+  private async recordFromStopped(): Promise<void> {
     const song = this.song;
-    if (this.mode !== 'idle' || !song) return;
-    if (this.position >= MAX_LENGTH - SHORTEST) {
+    if (!song) return;
+    const { on, start } = song.loop;
+    const at = on ? start : this.position;
+    if (at >= MAX_LENGTH - SHORTEST) {
       this.onNotice('error', 'The song has reached its 6 minute limit. Go back to an earlier point to record.');
       return;
     }
-    this.onNotice('error', null);
-    this.onNotice('dropout', null);
     try {
-      // Starting a recording reuses the working copy, so one that is still waiting there must be dealt with first.
-      if (await this.storage.pending()) {
-        this.onNotice('error', 'An earlier recording has not been put into its song yet. Go back to the song list to keep or discard it, then record again.');
-        return;
-      }
-      if (this.song !== song || this.mode !== 'idle') return;
-      await this.prepareMic();
-      if (this.abandoned(song)) return;
-      // Lining up only matters when there is something to line up with.
-      const others = song.tracks.some((t, i) => t.file && (i !== this.armed || this.position > 0));
-      const saved = this.delays.delay(this.device);
-      if (others && !this.delayIsFresh) {
-        this.set('idle', '');
-        if (!(await this.askToMeasure(saved ? 'changed' : 'never'))) return;
-        this.set('busy', 'Getting ready');
-        await this.prepareMic();
-      }
+      if (!(await this.getReady(song))) return;
       await this.loadTape(song);
       if (this.abandoned(song)) return;
-      this.wakeLock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
-      const known = this.delays.delay(this.device);
-      const { base, output } = this.engine.reportedLatencyMs;
-      const delayMs = (known?.delayMs ?? base + output) - this.delays.nudge(this.device);
-      this.delayUsed = (delayMs / 1000) * RATE;
-      const track = this.armed;
-      await this.storage.takeStart({ songId: song.id, track, start: this.position, startedAt: new Date().toISOString() });
-      if (this.abandoned(song)) {
-        void this.wakeLock?.release();
-        await this.storage.takeClear();
-        return;
-      }
-      this.live = { from: this.position, peaks: new Float32Array(Math.ceil(MAX_LENGTH / PEAK_STEP)) };
-      const size = TAKE_BLOCK_SECONDS * RATE;
-      this.engine.startRecording(this.position, this.delayUsed, track, (index, data) => {
-        this.storage.takeWrite(index * size, data).catch((e) => {
-          this.report(e);
-          if (this.mode === 'recording') void this.stop();
-        });
-      });
-      this.set('recording', 'Recording');
+      const { click } = song;
+      // The bars before the recording play as they are, so the count-in also leads into a punch-in.
+      const lead = click.on ? Math.round(click.countInBars * click.beats * beatLength(song)) : 0;
+      this.engine.startRecording(at - lead, this.useDelay(song), this.armed, (i, data) => this.keep(i, data), { at });
+      this.passFrom = at;
+      this.recordingBegins(song, at);
     } catch (e) {
       this.fail(e);
     }
   }
 
-  async stop(why: string | null = null): Promise<void> {
-    if (this.mode === 'playing') return this.pause();
+  private async punchIn(): Promise<void> {
+    const song = this.song!;
+    if (!this.takeFree || !this.engine.mic || !this.delayIsReady) {
+      // Getting ready takes the microphone and some seconds, so it cannot happen mid-song.
+      const from = this.passFrom;
+      this.pause();
+      try {
+        if (!(await this.getReady(song))) return;
+      } catch (e) {
+        this.fail(e);
+        return;
+      }
+      this.set('idle', '');
+      this.position = from;
+      await this.play();
+      this.onNotice('ready', 'The microphone is ready. Press Record again when you reach the part to replace.');
+      return;
+    }
+    this.onNotice('ready', null);
+    const options: RecordOptions = song.loop.on ? { at: song.loop.start } : { asHeard: true };
+    this.engine.punchIn(this.position, this.useDelay(song), this.armed, (i, data) => this.keep(i, data), options);
+    this.recordingBegins(song, options.at ?? this.position);
+    this.wakeLock ??= (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
+  }
+
+  /** Opens the microphone and makes sure the delay is known. Resolves false if the user backed out. */
+  private async getReady(song: Song): Promise<boolean> {
+    this.onNotice('error', null);
+    this.onNotice('dropout', null);
+    this.onNotice('ready', null);
+    // Starting a recording reuses the working copy, so one that is still waiting there must be dealt with first.
+    this.takeFree = !(await this.storage.pending());
+    if (!this.takeFree) {
+      this.onNotice('error', 'An earlier recording has not been put into its song yet. Go back to the song list to keep or discard it, then record again.');
+      return false;
+    }
+    if (this.song !== song || this.mode !== 'idle') return false;
+    await this.prepareMic();
+    if (this.abandoned(song)) return false;
+    // Lining up only matters when there is something to line up with.
+    const { click, loop } = song;
+    const others = click.on || song.tracks.some((t, i) => t.file && (i !== this.armed || this.position > 0 || loop.on));
+    if (others && !this.delayIsReady) {
+      this.set('idle', '');
+      if (!(await this.askToMeasure(this.delays.delay(this.device) ? 'changed' : 'never'))) return false;
+      if (this.song !== song) return false;
+      await this.prepareMic();
+      if (!this.delayIsFresh) this.accepted = this.micKey;
+    }
+    this.wakeLock ??= (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
+    return !this.abandoned(song);
+  }
+
+  /** The delay for this recording, in samples. A shifted track is recorded shifted, so it plays back in time. */
+  private useDelay(song: Song): number {
+    const known = this.delays.delay(this.device);
+    const { base, output } = this.engine.reportedLatencyMs;
+    const ms = (known?.delayMs ?? base + output) - this.delays.nudge(this.device) + song.tracks[this.armed].nudgeMs;
+    this.delayUsed = (ms / 1000) * RATE;
+    return this.delayUsed;
+  }
+
+  private keep(index: number, data: Float32Array): void {
+    this.storage.takeWrite(index * TAKE_BLOCK_SECONDS * RATE, data).catch((e) => {
+      this.report(e);
+      if (this.mode === 'recording') void this.stop();
+    });
+  }
+
+  private recordingBegins(song: Song, at: number): void {
+    this.beginsAt = at;
+    this.why = null;
+    this.live = null;
+    this.saving = null;
+    const track = this.armed;
+    this.set('recording', 'Get ready');
+    // The end can come from a button, an interruption or the loop, and is handled in one place.
+    void this.engine.take.then(
+      (take) => (this.saving ??= this.finish(song, track, take)),
+      () => (this.saving ??= this.finish(song, track, null)),
+    );
+  }
+
+  /** The first sample is being captured. */
+  private began(at: number): void {
     const song = this.song;
-    if (this.mode !== 'recording' || !song) return;
-    this.saving = this.finish(song, why);
+    if (!song || this.mode !== 'recording') return;
+    this.live = { from: at, peaks: new Float32Array(Math.ceil(MAX_LENGTH / PEAK_STEP)) };
+    this.takeFree = false;
+    this.storage.takeStart({ songId: song.id, track: this.armed, start: at, startedAt: new Date().toISOString() }).catch((e) => {
+      this.report(e);
+      if (this.mode === 'recording') void this.stop();
+    });
+    this.status = 'Recording';
+    this.onChange();
+  }
+
+  private async punchOut(): Promise<void> {
+    this.set('playing', 'Saving');
+    await this.engine.punchOut().catch(() => {});
     await this.saving;
   }
 
-  private async finish(song: Song, why: string | null): Promise<void> {
-    const track = this.armed;
-    this.set('busy', 'Saving');
+  async stop(why: string | null = null): Promise<void> {
+    if (this.mode === 'playing') return this.pause();
+    if (this.mode !== 'recording') return;
+    this.why = why;
+    this.set('busy', this.live ? 'Saving' : '');
+    await this.engine.finishRecording().catch(() => {});
+    await this.saving;
+  }
+
+  /** Puts a finished recording into its song. Playback may still be running. */
+  private async finish(song: Song, track: number, take: Take | null): Promise<void> {
+    if (this.mode === 'recording') this.set('playing', 'Saving');
     try {
-      let range: { start: number; end: number };
-      try {
-        const take = await this.engine.finishRecording();
-        range = take;
-        if (take.dropouts) {
-          this.onNotice('dropout', 'The phone missed a little sound during that recording. Listen back, and if it sounds out of time, undo it and record again.');
-        }
-        if (take.lostSamples) this.onNotice('error', 'The phone was too busy to keep all of that recording. Close other apps and try again.');
-      } catch {
-        // The sound stopped before the last moments arrived. Keep everything already saved.
-        range = (await this.storage.pending()) ?? { start: 0, end: 0 };
+      // Without a reply the sound stopped before the last moments arrived. Keep everything already saved.
+      const range = take ?? (this.live && (await this.storage.pending())) ?? { start: 0, end: 0 };
+      if (take?.dropouts) {
+        this.onNotice('dropout', 'The phone missed a little sound during that recording. Listen back, and if it sounds out of time, undo it and record again.');
       }
+      if (take?.lostSamples) this.onNotice('error', 'The phone was too busy to keep all of that recording. Close other apps and try again.');
       if (range.end - range.start < SHORTEST) {
         await this.storage.takeClear();
-        this.onNotice('error', why ?? 'That was too short to keep.');
+        this.takeFree = true;
+        if (this.live) this.onNotice('error', this.why ?? 'That was too short to keep.');
+        else this.position = this.beginsAt;
       } else {
         await this.keepTake(song, track, range.start, range.end);
         await this.loadPeaks(track);
-        this.position = Math.min(this.position, songLength(song));
-        if (why) this.onNotice('error', why);
+        if (this.mode === 'playing') await this.loadTape(song);
+        else this.position = Math.min(Math.max(0, this.position), this.reach(song));
+        if (this.why) this.onNotice('error', this.why);
       }
     } catch (e) {
       this.report(e);
     }
+    this.engine.release();
     this.live = null;
+    this.saving = null;
     void this.wakeLock?.release();
     this.wakeLock = null;
     if (document.hidden) this.engine.closeMic();
-    this.set('idle', '');
+    // `mode` can have changed while saving, if playback was stopped.
+    if ((this.mode as Mode) === 'playing') this.set('playing', 'Playing');
+    else this.set('idle', '');
   }
 
   // ---- delay ----
@@ -293,6 +463,15 @@ export class Recorder {
   get delayIsFresh(): boolean {
     const d = this.delays.delay(this.device);
     return !!d && d.session === SESSION && d.opening === this.engine.opening && !!this.engine.mic && (d.dropouts ?? 0) === (this.engine.dropouts() ?? 0);
+  }
+
+  private get micKey(): string {
+    return `${this.device}|${this.engine.opening}|${this.engine.dropouts()}`;
+  }
+
+  /** Measured, or the user chose to go without. */
+  private get delayIsReady(): boolean {
+    return this.delayIsFresh || this.accepted === this.micKey;
   }
 
   async measure(progress: (text: string) => void): Promise<CalibrationResult> {
@@ -355,7 +534,6 @@ export class Recorder {
       this.engine.setTrack(t, file ? await this.storage.read(song.id, file, BLOCK_SECONDS * RATE) : []);
       this.loaded[t] = file;
     }
-    this.engine.setClick({ on: false, bpm: song.click.bpm, beats: song.click.beats });
     this.applyMix();
   }
 
@@ -363,6 +541,9 @@ export class Recorder {
     const song = this.song;
     if (!song) return;
     this.engine.setMix(song.tracks.map((t, i) => ({ level: t.level, pan: t.pan, audible: isAudible(song, i) })));
+    const { on, bpm, beats, level } = song.click;
+    this.engine.setClick({ on, bpm, beats, level });
+    if (!this.locked || this.mode === 'busy') this.engine.setLoop(song.loop);
     song.tracks.forEach((t, i) => this.engine.setOffset(i, (t.nudgeMs / 1000) * RATE));
   }
 
@@ -379,12 +560,19 @@ export class Recorder {
       if (s.peak >= 0.99) this.onNotice('clip', 'That is too loud and is distorting. Move back from the microphone a little.');
       if (s.position >= MAX_LENGTH) void this.stop('The song reached its 6 minute limit.');
     }
-    if (this.mode === 'playing' && s.position >= songLength(this.song)) {
+    if (this.mode === 'playing' && !this.saving && s.position >= this.lastPlace(this.song, s.position)) {
       this.pause();
       this.position = 0;
       this.onChange();
     }
     this.onTick(s);
+  }
+
+  /** Where playback stops by itself. */
+  private lastPlace(song: Song, position: number): number {
+    if (song.loop.on && position < song.loop.end) return Infinity;
+    // With nothing recorded yet, the metronome can run on its own.
+    return songLength(song) || MAX_LENGTH;
   }
 
   private set(mode: Mode, status: string): void {

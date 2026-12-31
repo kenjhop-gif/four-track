@@ -29,7 +29,19 @@ class TapeProcessor extends AudioWorkletProcessor {
         break;
       case 'play':
         core.play(m.from);
-        if (m.record) core.record(m.record.delay, m.record.track);
+        if (m.record) core.record(m.record.delay, m.record.track, m.record);
+        break;
+      case 'punchIn':
+        core.record(m.delay, m.track, m);
+        break;
+      case 'punchOut':
+        core.punchOut();
+        break;
+      case 'release':
+        core.release();
+        break;
+      case 'loop':
+        core.setLoop(m.loop);
         break;
       case 'stop':
         core.stop();
@@ -60,6 +72,10 @@ class TapeProcessor extends AudioWorkletProcessor {
     for (let t = 0; t < TRACKS; t++) this.trackOut[t] = outputs[t][0];
     core.process(inputs[0].length > 0 ? inputs[0][0] : null, this.trackOut, click);
 
+    if (core.beganAt >= 0) {
+      this.send({ type: 'began', at: core.beganAt });
+      core.beganAt = -1;
+    }
     if (core.doneBlock >= 0) {
       this.sendBlock(core.doneBlock);
       core.doneBlock = -1;

@@ -58,6 +58,8 @@ export interface Theme {
   /** Hairlines between things, decoration only. */
   line: string;
   wave: string;
+  /** The moving parts: playhead, sliders and meters. */
+  accent: string;
   dark: boolean;
 }
 
@@ -70,21 +72,41 @@ function faintest(from: string, to: string, on: string[], target: number): strin
   return to;
 }
 
-export function makeTheme(background: string): Theme {
+/** Line colours to choose from. Automatic follows the background. */
+export const LINE_PRESETS = [
+  { name: 'White', hex: '#FFFFFF' },
+  { name: 'Black', hex: '#000000' },
+  { name: 'Amber', hex: '#FFB000' },
+  { name: 'Orange', hex: '#FF7A3D' },
+  { name: 'Mint', hex: '#5FE3A1' },
+  { name: 'Sky', hex: '#6EC1FF' },
+  { name: 'Pink', hex: '#FF8FC7' },
+] as const;
+
+export const AUTOMATIC = 'auto';
+
+/**
+ * `lines` colours outlines, waveforms and sliders. One too close to the background to be seen is
+ * moved towards black or white just far enough. Text keeps its own colour, so it stays readable.
+ */
+export function makeTheme(background: string, lines: string = AUTOMATIC): Theme {
   const bg = parseHex(background) ?? DEFAULT_BACKGROUND;
   const text = contrast(bg, '#FFFFFF') >= contrast(bg, '#000000') ? '#FFFFFF' : '#000000';
   const away = text === '#FFFFFF' ? '#000000' : '#FFFFFF';
   // Panels lean towards the text colour. On a mid-tone that would hurt reading, so they lean away.
   const towards = mix(bg, text, 0.07);
   const panel = contrast(towards, text) >= 5.5 ? towards : mix(bg, away, 0.12);
+  const own = parseHex(lines);
+  const drawn = own && faintest(own, text, [bg, panel], 3.1);
   return {
     bg,
     text,
     soft: faintest(mix(bg, text, 0.6), text, [bg, panel], 4.6),
     panel,
-    edge: faintest(mix(bg, text, 0.2), text, [bg, panel], 3.1),
-    line: mix(bg, text, 0.18),
-    wave: faintest(mix(bg, text, 0.5), text, [bg, panel], 3.6),
+    edge: drawn ?? faintest(mix(bg, text, 0.2), text, [bg, panel], 3.1),
+    line: drawn ? mix(bg, drawn, 0.45) : mix(bg, text, 0.18),
+    accent: drawn ?? text,
+    wave: drawn ?? faintest(mix(bg, text, 0.5), text, [bg, panel], 3.6),
     dark: text === '#FFFFFF',
   };
 }

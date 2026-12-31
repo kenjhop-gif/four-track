@@ -1,15 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { loopback } from './loopback';
-
-const state = (page: Page) => page.locator('.state');
-const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
-
-async function newSong(page: Page): Promise<void> {
-  await page.goto('./');
-  await button(page, 'New song').click();
-  await expect(page.locator('.track')).toHaveCount(4);
-}
+import { button, loopback, newSong, play, savedTracks, state } from './loopback';
 
 async function recordFor(page: Page, seconds: number): Promise<void> {
   await button(page, 'Record').click();
@@ -18,22 +9,6 @@ async function recordFor(page: Page, seconds: number): Promise<void> {
   await button(page, 'Stop').click();
   await expect(state(page)).toHaveText('', { timeout: 10_000 });
 }
-
-/** Reads a song straight from storage, as audio. */
-async function savedTracks(page: Page): Promise<(number[] | null)[]> {
-  return page.evaluate(async () => {
-    const songs = await (await navigator.storage.getDirectory()).getDirectoryHandle('songs');
-    for await (const dir of songs.values()) {
-      const d = dir as FileSystemDirectoryHandle;
-      const song = JSON.parse(await (await (await d.getFileHandle('song.json')).getFile()).text());
-      return Promise.all(song.tracks.map(async (t: { file: string | null }) =>
-        t.file ? Array.from(new Float32Array(await (await (await d.getFileHandle(t.file)).getFile()).arrayBuffer())) : null));
-    }
-    return [];
-  });
-}
-
-const play = (page: Page, on: boolean) => page.evaluate((v) => (window as unknown as { __play: (on: boolean) => void }).__play(v), on);
 
 test('a second part lines up with the first, and the song survives closing the app', async ({ page, context }) => {
   const errors: string[] = [];
@@ -56,7 +31,7 @@ test('a second part lines up with the first, and the song survives closing the a
   await button(page, 'Return to start').click();
   await button(page, 'Record').click();
   await button(page, 'Measure').click();
-  await page.getByRole('button', { name: 'Start recording' }).click({ timeout: 25_000 });
+  await page.getByRole('button', { name: 'Continue' }).click({ timeout: 25_000 });
   await expect(state(page)).toContainText('Recording', { timeout: 10_000 });
   await page.waitForTimeout(3500);
   await button(page, 'Stop').click();
@@ -175,7 +150,7 @@ test('background colours apply to all songs or to one, and are remembered', asyn
   await recordFor(page, 2);
   const colours = async () => {
     await button(page, 'Colour and settings').click();
-    await button(page, 'Background colour').click();
+    await button(page, 'Colours').click();
   };
   await colours();
   await page.screenshot({ path: 'test-results/app-colour.png' });
@@ -237,7 +212,6 @@ test('four full six-minute tracks load and play', async ({ page }) => {
   console.log('loaded four full tracks in', Date.now() - from, 'ms');
   await page.waitForTimeout(1500);
   await page.screenshot({ path: 'test-results/app-full.png' });
-  await expect(button(page, 'Record')).toBeDisabled();
   await button(page, 'Stop').click();
   await page.getByRole('slider', { name: 'Position in song' }).fill('359.9');
   await button(page, 'Record').click();

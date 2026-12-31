@@ -1,6 +1,6 @@
 import workletUrl from './tape.worklet.ts?worker&url';
 import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './tape-core';
-import type { ClickSettings } from './tape-core';
+import type { ClickSettings, Loop, RecordOptions } from './tape-core';
 import { TRACKS } from './messages';
 import type { Blocks, FromWorklet, ToWorklet } from './messages';
 import { makeTestSignal, measureDelay } from './calibration';
@@ -53,6 +53,7 @@ export class UserError extends Error {}
 const OUTPUT_BUFFER_SECONDS = 0.04;
 
 const FINISH_TIMEOUT_MS = 3000;
+const PAUSED = 'The phone paused the sound part way through. Keep this page open on screen and try again.';
 /**
  * On the first phone tested, the delay jumped by 40 ms about 2 seconds after the sound started,
  * then held. So nothing is measured or recorded until the microphone has been open this long.
@@ -66,6 +67,8 @@ type PlaybackCounters = {
 
 export class Engine {
   onStatus: (s: Status) => void = () => {};
+  /** Capture began, at this place on the tape. */
+  onBegan: (at: number) => void = () => {};
   onDevicesChanged: () => void = () => {};
   /** The microphone went away, for example because of a call or an unplugged cable. */
   onMicLost: () => void = () => {};
@@ -236,35 +239,81 @@ export class Engine {
   }
 
   /**
-   * Records from `from` (negative for a count-in) until finishRecording(). `sink` is given the
-   * audio in two-second stretches while recording runs, so it can be saved as it arrives.
+   * Plays from `from` (negative for a count-in) and records until told to stop, or for one pass of
+   * the loop. `sink` is given the audio in two-second stretches while recording runs, so it can be
+   * saved as it arrives. `take` settles when the recording is complete.
    */
-  startRecording(from: number, delay: number, track: number, sink: TakeSink): void {
-    this.sink = sink;
-    this.suppliedBlocks = Math.floor(Math.max(0, from) / (this.sampleRate * TAKE_BLOCK_SECONDS));
-    this.capturing = true;
-    this.supplyBlocks(from);
-    this.dropoutsAtStart = this.dropouts();
-    this.post({ type: 'play', from, record: { delay, track } });
+  startRecording(from: number, delay: number, track: number, sink: TakeSink, options: RecordOptions = {}): void {
+    this.expectTake(options.at ?? from, sink);
+    this.post({ type: 'play', from, record: { delay, track, ...options } });
   }
-  private dropoutsAtStart: number | null = null;
 
-  async finishRecording(): Promise<Take> {
-    const reply = this.next('take', FINISH_TIMEOUT_MS);
+  /** Records without interrupting playback. `near` is about where the playhead is now. */
+  punchIn(near: number, delay: number, track: number, sink: TakeSink, options: RecordOptions): void {
+    this.expectTake(options.at ?? near - delay, sink);
+    this.post({ type: 'punchIn', delay, track, ...options });
+  }
+
+  /** Ends the recording but not the playback. */
+  punchOut(): Promise<Take> {
+    this.post({ type: 'punchOut' });
+    return this.finish();
+  }
+
+  finishRecording(): Promise<Take> {
     this.post({ type: 'stop' });
-    let m;
-    try {
-      m = await reply;
-    } finally {
+    return this.finish();
+  }
+
+  /** Lets the recorded track sound again. */
+  release(): void {
+    this.post({ type: 'release' });
+  }
+
+  setLoop(loop: Loop): void {
+    this.post({ type: 'loop', loop });
+  }
+
+  take: Promise<Take> = new Promise(() => {});
+  private settleTake: { done: (t: Take) => void; failed: (e: Error) => void } | null = null;
+  private dropoutsAtStart: number | null = null;
+  private recordingFrom = 0;
+  private began = false;
+
+  private expectTake(from: number, sink: TakeSink): void {
+    this.sink = sink;
+    this.recordingFrom = Math.max(0, from);
+    this.began = false;
+    this.suppliedBlocks = Math.floor(this.recordingFrom / (this.sampleRate * TAKE_BLOCK_SECONDS));
+    this.capturing = true;
+    this.supplyBlocks(this.recordingFrom);
+    this.dropoutsAtStart = this.dropouts();
+    this.take = new Promise((done, failed) => (this.settleTake = { done, failed }));
+    // Whoever is waiting for the take handles this. It must not also count as unhandled.
+    this.take.catch(() => {});
+  }
+
+  private finish(): Promise<Take> {
+    const mine = this.settleTake;
+    setTimeout(() => {
+      if (this.settleTake !== mine || !mine) return;
       this.capturing = false;
-    }
+      this.settleTake = null;
+      mine.failed(new UserError(PAUSED));
+    }, FINISH_TIMEOUT_MS);
+    return this.take;
+  }
+
+  private takeDone(m: Extract<FromWorklet, { type: 'take' }>): void {
     const now = this.dropouts();
-    return {
+    this.capturing = false;
+    this.settleTake?.done({
       start: Math.min(m.start, m.end),
       end: m.end,
       lostSamples: m.lost,
       dropouts: now === null || this.dropoutsAtStart === null ? null : now - this.dropoutsAtStart,
-    };
+    });
+    this.settleTake = null;
   }
 
   /** Gives the tape a track's audio in ten-second blocks. The memory is moved, not copied. */
@@ -309,10 +358,15 @@ export class Engine {
 
   private receive(m: FromWorklet): void {
     if (m.type === 'status') {
-      if (this.capturing) this.supplyBlocks(m.position);
+      if (this.capturing) this.supplyBlocks(this.began ? m.position : this.recordingFrom);
       this.onStatus(m);
     } else if (m.type === 'takeBlock') {
       this.sink(m.index, m.data);
+    } else if (m.type === 'began') {
+      this.began = true;
+      this.onBegan(m.at);
+    } else if (m.type === 'take') {
+      this.takeDone(m);
     } else {
       this.waiting?.(m);
     }
@@ -329,11 +383,11 @@ export class Engine {
     }
   }
 
-  private next<T extends 'take' | 'probe'>(type: T, timeoutMs: number): Promise<Extract<FromWorklet, { type: T }>> {
+  private next<T extends 'probe'>(type: T, timeoutMs: number): Promise<Extract<FromWorklet, { type: T }>> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting = null;
-        reject(new UserError('The phone paused the sound part way through. Keep this page open on screen and try again.'));
+        reject(new UserError(PAUSED));
       }, timeoutMs);
       this.waiting = (m) => {
         if (m.type !== type) return;

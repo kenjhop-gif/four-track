@@ -1,7 +1,7 @@
 import { MAX_SECONDS } from '../audio/tape-core';
 import type { Status } from '../audio/engine';
 import type { Recorder } from '../recorder';
-import { formatTime, isAudible, PEAK_STEP, RATE, songLength, TRACK_COUNT } from '../storage/songs';
+import { beatLength, formatTime, isAudible, PEAK_STEP, RATE, songLength, TRACK_COUNT } from '../storage/songs';
 import { h, icon } from './dom';
 
 export interface RecorderActions {
@@ -9,6 +9,7 @@ export interface RecorderActions {
   rename(): void;
   track(index: number): void;
   menu(): void;
+  mixer(page: 'click' | 'loop' | 'master'): void;
 }
 
 const LIMIT = MAX_SECONDS * RATE;
@@ -32,7 +33,8 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
     const head = h('div', { className: 'playhead' });
     const word = h('span', { className: 'lane-word' });
     const meter = h('div', { className: 'meter-fill' });
-    const lane = h('div', { className: 'lane' }, canvas, head, word);
+    const region = h('div', { className: 'region', hidden: true });
+    const lane = h('div', { className: 'lane' }, region, canvas, head, word);
     open.onclick = () => act.track(i);
     arm.onclick = () => {
       rec.armed = i;
@@ -45,7 +47,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
     };
     new ResizeObserver(() => draw(i)).observe(canvas);
     const el = h('section', { className: 'track' }, open, arm, mute, lane, h('div', { className: 'meter', attrs: { 'aria-hidden': 'true' } }, meter));
-    return { el, open, arm, mute, canvas, head, word, meter };
+    return { el, open, arm, mute, canvas, region, head, word, meter };
   });
 
   const position = h('input', { type: 'range', min: '0', step: '0.1', className: 'position', attrs: { 'aria-label': 'Position in song' } });
@@ -61,21 +63,53 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
   start.b.append(icon('start'), start.text);
   start.b.setAttribute('aria-label', 'Return to start');
   const play = button('Play', 'round big', () => void (rec.mode === 'idle' ? rec.play() : rec.stop()));
-  const record = button('Record', 'round big record', () => void (rec.mode === 'recording' ? rec.stop() : rec.record()));
+  const record = button('Record', 'round big record', () => void rec.record());
   record.b.append(h('span', { className: 'dot', attrs: { 'aria-hidden': 'true' } }), record.text);
   const undo = button('Undo', 'round', () => void rec.undo());
   undo.b.append(icon('undo'), undo.text);
+
+  // Holding the button is a shortcut. The loop button does the same and is easier to find.
+  let hold = 0;
+  let held = false;
+  start.b.onpointerdown = () => {
+    held = false;
+    hold = window.setTimeout(() => {
+      held = true;
+      navigator.vibrate?.(20);
+      rec.toggleLoop();
+    }, 500);
+  };
+  start.b.onpointerup = start.b.onpointerleave = start.b.onpointercancel = () => clearTimeout(hold);
+  start.b.oncontextmenu = (e) => e.preventDefault();
+  start.b.onclick = () => {
+    if (!held) rec.seek(rec.song?.loop.on ? rec.song.loop.start : 0);
+    held = false;
+  };
+
+  const tool = (name: 'loop' | 'click', label: string, toggle: () => void) => {
+    const text = h('span', { textContent: label });
+    const b = h('button', { type: 'button', className: 'tool' }, icon(name), text);
+    b.onclick = toggle;
+    const info = h('button', { type: 'button', className: 'tool-info' });
+    info.onclick = () => act.mixer(name);
+    return { b, info };
+  };
+  const loop = tool('loop', 'Loop', () => rec.toggleLoop());
+  const click = tool('click', 'Click', () => rec.toggleClick());
+  const master = h('button', { type: 'button', className: 'tool-info', textContent: 'Merge' });
+  master.onclick = () => act.mixer('master');
+  const tools = h('div', { className: 'tools' }, loop.b, loop.info, click.b, click.info, master);
 
   const notices = h('div', { className: 'notices', attrs: { role: 'alert' } });
   const el = h('div', { className: 'recorder' },
     h('header', { className: 'top' }, back, name, h('div', { className: 'time' }, clock, state), menu),
     h('div', { className: 'tracks' }, ...rows.map((r) => r.el), h('div', { className: 'position-row' }, position)),
-    notices,
+    notices, tools,
     h('footer', { className: 'transport' }, start.b, play.b, record.b, undo.b));
 
   /** The stretch of tape shown across the screen: the whole song, and at least 30 seconds. */
   function span(): number {
-    const end = Math.max(rec.song ? songLength(rec.song) : 0, rec.position);
+    const end = Math.max(rec.song ? songLength(rec.song) : 0, rec.position, rec.song?.loop.on ? rec.song.loop.end : 0);
     return Math.min(LIMIT, Math.max(1, Math.ceil((end * 1.02) / (30 * RATE))) * 30 * RATE);
   }
 
@@ -112,7 +146,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
   }
 
   function place(): void {
-    const at = `${Math.min(100, (rec.position / span()) * 100)}%`;
+    const at = `${Math.min(100, Math.max(0, (rec.position / span()) * 100))}%`;
     for (const r of rows) r.head.style.left = at;
     clock.textContent = formatTime(rec.position, true);
   }
@@ -122,13 +156,15 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
     const song = rec.song;
     if (!song) return;
     const { mode } = rec;
-    const idle = mode === 'idle';
-    const recording = mode === 'recording';
+    const { locked } = rec;
+    const idle = mode === 'idle' && !locked;
+    const recording = mode === 'recording' && !!rec.live;
+    const waiting = mode === 'recording' && !rec.live;
     const length = songLength(song);
     el.classList.toggle('is-recording', recording);
     name.textContent = song.name;
     name.setAttribute('aria-label', `Rename ${song.name}`);
-    state.textContent = recording ? 'Recording' : rec.status;
+    state.textContent = rec.status;
     rows.forEach((r, i) => {
       const t = song.tracks[i];
       const armed = i === rec.armed;
@@ -137,29 +173,41 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
       r.arm.textContent = armed ? 'Armed' : 'Arm';
       r.arm.setAttribute('aria-pressed', String(armed));
       r.arm.setAttribute('aria-label', `Record on ${t.name}`);
-      r.arm.disabled = !idle;
+      r.arm.disabled = locked;
       r.mute.setAttribute('aria-pressed', String(t.mute));
       r.mute.setAttribute('aria-label', `Mute ${t.name}`);
       r.el.classList.toggle('armed', armed);
       r.el.classList.toggle('recording', armed && recording);
       r.el.classList.toggle('silent', !isAudible(song, i));
-      r.word.textContent = armed && recording ? 'Recording' : t.file || recording ? '' : armed ? 'Empty, ready to record' : 'Empty';
+      r.el.classList.toggle('waiting', armed && waiting);
+      r.word.textContent = armed && recording ? 'Recording' : armed && waiting ? 'Get ready' : t.file || recording ? '' : armed ? 'Empty, ready to record' : 'Empty';
+      r.region.hidden = !song.loop.on;
+      r.region.style.left = `${(song.loop.start / span()) * 100}%`;
+      r.region.style.width = `${((song.loop.end - song.loop.start) / span()) * 100}%`;
       if (!recording && mode !== 'playing') r.meter.style.width = '0';
       draw(i);
     });
-    back.disabled = menu.disabled = name.disabled = mode === 'busy' || recording;
-    start.b.disabled = recording || mode === 'busy';
-    play.b.disabled = mode === 'busy' || (idle && length === 0);
-    const stop = mode === 'playing' || recording;
+    back.disabled = menu.disabled = name.disabled = mode === 'busy' || mode === 'recording';
+    start.b.disabled = locked;
+    loop.b.disabled = loop.info.disabled = click.b.disabled = click.info.disabled = master.disabled = locked;
+    loop.b.setAttribute('aria-pressed', String(song.loop.on));
+    click.b.setAttribute('aria-pressed', String(song.click.on));
+    const range = song.loop.end ? `${formatTime(song.loop.start)} to ${formatTime(song.loop.end)}` : 'Set';
+    loop.info.textContent = range;
+    loop.info.setAttribute('aria-label', `Loop settings, ${range}`);
+    click.info.textContent = `${song.click.bpm} BPM`;
+    click.info.setAttribute('aria-label', `Metronome settings, ${song.click.bpm} BPM`);
+    play.b.disabled = mode === 'busy' || (mode === 'idle' && length === 0 && !song.click.on);
+    const stop = mode === 'playing' || mode === 'recording';
     play.text.textContent = stop ? 'Stop' : 'Play';
     play.b.replaceChildren(icon(stop ? 'stop' : 'play'), play.text);
-    record.b.disabled = mode === 'busy' || mode === 'playing';
-    record.b.setAttribute('aria-pressed', String(recording));
+    record.b.disabled = mode !== 'recording' && locked;
+    record.b.setAttribute('aria-pressed', String(mode === 'recording'));
     undo.b.disabled = !idle || !song.undo;
     undo.b.setAttribute('aria-label', song.undo ? `Undo: ${song.undo.label}` : 'Undo');
     position.max = String(span() / RATE);
     position.value = String(rec.position / RATE);
-    position.disabled = recording || mode === 'busy' || length === 0;
+    position.disabled = locked || length === 0;
     shown = span();
     place();
   }
@@ -168,7 +216,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
     if (span() !== shown) update();
     place();
     position.value = String(rec.position / RATE);
-    const recording = rec.mode === 'recording';
+    const recording = rec.mode === 'recording' && !!rec.live;
     rows.forEach((r, i) => {
       const level = recording && i === rec.armed ? s.peak : s.tracks[i];
       r.meter.style.width = `${level > 0 ? Math.max(0, Math.min(100, 100 + (20 * Math.log10(level)) / 0.6)) : 0}%`;
@@ -176,6 +224,9 @@ export function recorderView(rec: Recorder, act: RecorderActions): { el: HTMLEle
     if (recording) {
       draw(rec.armed);
       state.textContent = `Recording, ${formatTime(LIMIT - rec.position)} left`;
+    } else if (rec.mode === 'recording' && rec.song) {
+      const left = rec.beginsAt - rec.position;
+      state.textContent = left > 0 ? `Count-in: ${Math.ceil(left / beatLength(rec.song))}` : 'Waiting for the loop to start';
     }
   }
 

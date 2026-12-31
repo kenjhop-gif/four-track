@@ -1,15 +1,16 @@
-import { DEFAULT_BACKGROUND, parseHex } from './theme/colour';
+import { AUTOMATIC, DEFAULT_BACKGROUND, parseHex } from './theme/colour';
 
 /** App-wide choices. Songs are stored elsewhere. */
 interface Saved {
   background: string;
+  lines: string;
   input: string;
 }
 
 const KEY = 'four-track-app-v1';
 
 class Prefs {
-  private data: Saved = { background: DEFAULT_BACKGROUND, input: '' };
+  private data: Saved = { background: DEFAULT_BACKGROUND, lines: AUTOMATIC, input: '' };
 
   constructor() {
     try {
@@ -23,6 +24,13 @@ class Prefs {
   }
   set background(hex: string) {
     this.data.background = hex;
+    this.save();
+  }
+  get lines(): string {
+    return parseHex(this.data.lines) ?? AUTOMATIC;
+  }
+  set lines(hex: string) {
+    this.data.lines = hex;
     this.save();
   }
   get input(): string {
