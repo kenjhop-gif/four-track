@@ -409,7 +409,7 @@ export async function measureSheet(rec: Recorder, why: 'never' | 'changed' | 'as
   return (await s.closed) === 'ok';
 }
 
-export async function settingsSheet(rec: Recorder, changed: () => void): Promise<void> {
+export async function settingsSheet(rec: Recorder, changed: () => void, more: Node[] = []): Promise<void> {
   const colour = h('button', { type: 'button', textContent: 'Colours' });
   colour.onclick = () => colourSheet(rec, changed);
 
@@ -434,7 +434,7 @@ export async function settingsSheet(rec: Recorder, changed: () => void): Promise
   sheet('Settings', colour,
     h('label', { className: 'field' }, h('span', { textContent: 'Input' }), input),
     h('p', { className: 'hint', textContent: 'Other inputs appear after you first allow the microphone.' }),
-    measure,
+    measure, ...more,
     h('h3', { textContent: 'Storage' }), space,
     h('p', { className: 'hint', textContent: "Clearing Chrome's site data deletes your songs. To keep a copy elsewhere, open a song's menu, choose Export and back up, and save the whole song." }),
     h('p', { className: 'hint' }, h('a', { href: './timing.html', textContent: 'Open the timing test' })));

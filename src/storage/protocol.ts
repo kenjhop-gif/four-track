@@ -12,6 +12,8 @@ export interface MixPart {
 export interface StorageApi {
   list(): Song[];
   save(song: Song): void;
+  /** Changes a few settings of a song that is not open, whatever else has happened to it. */
+  update(id: string, change: Partial<Song>): void;
   remove(id: string): void;
   duplicate(id: string, name: string): Song;
   peaks(id: string, file: string): Float32Array;
@@ -31,6 +33,19 @@ export interface StorageApi {
   exportSong(song: Song): File[];
   /** Adds the song in a song file as a new song. */
   importSong(file: File): Song;
+  /** One track's audio as a WAV, without copying it. */
+  sound(id: string, file: string): File;
+  /** Checks settings that came from Drive, keeping the song's identity and file names. */
+  readSettings(id: string, text: string): Song;
+  /** Which of these files the song does not have on this device. */
+  missing(id: string, files: string[]): string[];
+  /**
+   * Puts a song from Drive in place of the one here, if that is still as it was at `expected`.
+   * null means there is none yet. Returns false, and changes nothing, if it has moved on.
+   */
+  adopt(song: Song, sounds: { file: string; data: Blob }[], expected: string | null): boolean;
+  /** Deletes a song if it has not changed since `expected`. */
+  removeIf(id: string, expected: string): boolean;
   /** A take left behind when the app closed, with how much of it was saved. */
   pending(): (PendingTake & { end: number }) | null;
 }

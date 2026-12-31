@@ -15,14 +15,17 @@ export interface SongsActions {
 
 const when = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 
-export function songsView(songs: Song[], fallback: string, act: SongsActions): HTMLElement {
+/** `sync` is the row about Google Drive, and `synced` says where a song stands. Both are null when not in use. */
+export function songsView(songs: Song[], fallback: string, act: SongsActions, sync: HTMLElement | null, synced: ((song: Song) => boolean) | null): HTMLElement {
   const rows = songs.map((song) => {
     const swatch = h('span', { className: 'swatch', attrs: { 'aria-hidden': 'true' } });
     swatch.style.background = song.background ?? fallback;
     const open = h('button', { type: 'button', className: 'song' }, swatch,
       h('span', { className: 'song-name', textContent: song.name }),
       h('span', { className: 'song-info', textContent: `${formatTime(songLength(song))}, changed ${when.format(new Date(song.updatedAt))}` }),
-      ...(songLength(song) && song.backedUpAt !== song.updatedAt
+      ...(synced && songLength(song)
+        ? [h('span', { className: 'song-info song-backup', textContent: synced(song) ? 'Synced' : 'Not synced yet' })]
+        : songLength(song) && song.backedUpAt !== song.updatedAt
         ? [h('span', { className: 'song-info song-backup', textContent: song.backedUpAt ? 'Changed since its last backup' : 'Not backed up yet' })]
         : []));
     open.onclick = () => act.open(song);
@@ -59,9 +62,12 @@ export function songsView(songs: Song[], fallback: string, act: SongsActions): H
 
   return h('div', { className: 'songs' },
     h('header', { className: 'top' }, h('h1', { textContent: 'Songs' }), settings),
+    h('div', {}, ...(sync ? [sync] : [])),
     rows.length
       ? h('ul', { className: 'song-list' }, ...rows)
       : h('p', { className: 'empty', textContent: 'No songs yet. Start one and record your first part.' }),
     h('div', { className: 'foot' }, create, bring, file,
-      h('p', { className: 'hint', textContent: "Songs are kept only on this device. Clearing Chrome's site data deletes them, so back up the ones you want to keep." })));
+      h('p', { className: 'hint', textContent: synced
+        ? "Songs are kept on this device and in your Google Drive."
+        : "Songs are kept only on this device. Clearing Chrome's site data deletes them, so back up the ones you want to keep." })));
 }

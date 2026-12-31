@@ -18,6 +18,8 @@ The microphone only works over https or on localhost. Recordings stay on the dev
   `calibration.ts` finds the round-trip delay.
 - `src/storage/` keeps songs in the browser's private file storage, through a worker.
   `bundle.ts` and `zip.ts` read and write song files. Everything in an imported file is checked first.
+- `src/sync/` copies songs to and from the owner's Google Drive. `plan.ts` decides, `sync.ts` carries it out.
+  The Google client ID in `.env` is public by design. There is no secret. Leave it empty to hide syncing.
 - `src/recorder.ts` is what the recorder does. `src/ui/` is how it looks.
 - `src/theme/` works out readable colours for any background.
 - `timing.html` is the stage 1 timing test, linked from Settings.

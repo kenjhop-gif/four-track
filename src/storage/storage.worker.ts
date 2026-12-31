@@ -134,6 +134,38 @@ async function source(song: Song, i: number): Promise<RenderPart> {
   };
 }
 
+/** Writes a WAV's sound in the form the tape uses. Returns null if it is not one the app made. */
+async function unpack(dir: FileSystemDirectoryHandle, file: string, data: Blob): Promise<{ length: number; crc: number } | null> {
+  const read = async (from: number, to: number) => new Uint8Array(await data.slice(from, to).arrayBuffer());
+  const place = findFloatAudio(await read(0, 4096), data.size, RATE);
+  if (!place || place.to - place.from > MAX_SECONDS * RATE * BYTES) return null;
+  const out = await (await dir.getFileHandle(file, { create: true })).createSyncAccessHandle();
+  try {
+    out.truncate(0);
+    let crc = crc32(await read(0, place.from));
+    for (let at = place.from; at < place.to; at += PIECE * BYTES) {
+      const piece = await read(at, Math.min(place.to, at + PIECE * BYTES));
+      crc = crc32(piece, crc);
+      const audio = new Float32Array(piece.buffer);
+      // One value that is not a number would silence the mixer for good.
+      for (let n = 0; n < audio.length; n++) if (!Number.isFinite(audio[n])) audio[n] = 0;
+      if (out.write(audio, { at: at - place.from }) !== audio.byteLength) throw new DOMException('Storage is full', 'QuotaExceededError');
+    }
+    out.flush();
+    return { length: (place.to - place.from) / BYTES, crc: crc32(await read(place.to, data.size), crc) };
+  } finally {
+    out.close();
+  }
+}
+
+/** The song as saved, or null. */
+async function current(id: string): Promise<Song | null> {
+  const dir = await songDir(id).catch(() => null);
+  return dir && parseSong((await readText(dir, 'song.json')) ?? '');
+}
+
+const sizeOf = async (dir: FileSystemDirectoryHandle, file: string) => (await (await dir.getFileHandle(file)).getFile()).size;
+
 const filled = (song: Song) => song.tracks.flatMap((t, i) => (t.file ? [i] : []));
 
 const api: Async<StorageApi> = {
@@ -211,6 +243,45 @@ const api: Async<StorageApi> = {
     })];
   },
 
+  async sound(id, file) {
+    const audio = await (await (await songDir(id)).getFileHandle(file)).getFile();
+    return new File([wavHeader(RATE, 1, Math.floor(audio.size / BYTES), 'float32'), audio], 'sound.wav', { type: 'audio/wav' });
+  },
+
+  async readSettings(id, text) {
+    const song = importSettings(text);
+    if (!song || !/^[\w-]{1,64}$/.test(id)) throw refuse('A song in Drive was made by a newer version of the app. Reload the app to update it.');
+    for (const t of song.tracks) if (t.file && !/^[\w-]{1,64}\.f32$/.test(t.file)) throw refuse('A song in Drive has damaged settings.');
+    return { ...song, id, updatedAt: String((JSON.parse(text) as Song).updatedAt) };
+  },
+
+  async missing(id, files) {
+    const dir = await songDir(id).catch(() => null);
+    const out: string[] = [];
+    for (const f of files) if (!dir || !(await sizeOf(dir, f).catch(() => 0))) out.push(f);
+    return out;
+  },
+
+  async adopt(song, sounds, expected) {
+    if (((await current(song.id))?.updatedAt ?? null) !== expected) return false;
+    const dir = await songDir(song.id, true);
+    for (const { file, data } of sounds) {
+      // Written under another name first, so a file that is cut short is never taken for a whole one.
+      const got = await unpack(dir, 'incoming.f32', data);
+      if (!got) throw refuse(`The sound of ${song.name} in Drive is damaged, so it was not downloaded.`);
+      await (await dir.getFileHandle('incoming.f32') as FileSystemFileHandle & { move(name: string): Promise<void> }).move(file);
+    }
+    for (const t of song.tracks) t.length = t.file ? Math.floor((await sizeOf(dir, t.file)) / BYTES) : 0;
+    await api.save(song);
+    return true;
+  },
+
+  async removeIf(id, expected) {
+    if ((await current(id))?.updatedAt !== expected) return false;
+    await api.remove(id);
+    return true;
+  },
+
   async importSong(file) {
     const zip = await readZip(file);
     const about = zip?.get('song.json');
@@ -227,27 +298,11 @@ const api: Async<StorageApi> = {
         if (!t.file) continue;
         const entry = zip.get(t.file);
         const { data, crc } = entry ?? { data: new Blob(), crc: 0 };
-        const read = async (from: number, to: number) => new Uint8Array(await data.slice(from, to).arrayBuffer());
-        const place = findFloatAudio(await read(0, 4096), data.size, RATE);
-        if (!entry || !place || place.to - place.from > MAX_SECONDS * RATE * BYTES) throw damaged();
+        if (!entry) throw damaged();
         t.file = `track${i + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
-        t.length = (place.to - place.from) / BYTES;
-        const out = await (await dir.getFileHandle(t.file, { create: true })).createSyncAccessHandle();
-        try {
-          let sum = crc32(await read(0, place.from));
-          for (let at = place.from; at < place.to; at += PIECE * BYTES) {
-            const piece = await read(at, Math.min(place.to, at + PIECE * BYTES));
-            sum = crc32(piece, sum);
-            const audio = new Float32Array(piece.buffer);
-            // One value that is not a number would silence the mixer for good.
-            for (let n = 0; n < audio.length; n++) if (!Number.isFinite(audio[n])) audio[n] = 0;
-            if (out.write(audio, { at: at - place.from }) !== audio.byteLength) throw new DOMException('Storage is full', 'QuotaExceededError');
-          }
-          if (crc32(await read(place.to, data.size), sum) !== crc) throw damaged();
-          out.flush();
-        } finally {
-          out.close();
-        }
+        const got = await unpack(dir, t.file, data);
+        if (!got || got.crc !== crc) throw damaged();
+        t.length = got.length;
       }
       song.backedUpAt = song.updatedAt;
       await writeText(dir, 'song.json', JSON.stringify(song));
@@ -276,6 +331,11 @@ const api: Async<StorageApi> = {
     for await (const name of dir.keys()) if (name.endsWith('.f32') && !keep.has(name) && !unclaimed.has(name)) old.push(name);
     for (const name of old) await dir.removeEntry(name);
     for (const name of keep) unclaimed.delete(name);
+  },
+
+  async update(id, change) {
+    const song = await current(id);
+    if (song) await api.save({ ...song, ...change });
   },
 
   async remove(id) {

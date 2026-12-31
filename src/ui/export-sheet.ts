@@ -86,7 +86,7 @@ export async function exportSheet(song: Song, storage: Storage): Promise<void> {
           note: 'To open it on another device, copy the file there, open the song list and choose Import song.',
           saved: () => {
             song.backedUpAt = song.updatedAt;
-            void storage.save(structuredClone(song)).catch(() => {});
+            void storage.update(song.id, { backedUpAt: song.backedUpAt }).catch(() => {});
           },
         })),
       option('Mix', silent ? 'Every track is muted or empty.' : 'One stereo WAV that sounds the way the song plays now, with effects and tape speed.', silent,
