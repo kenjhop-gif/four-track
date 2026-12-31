@@ -1,5 +1,7 @@
 /** Results of the stage 1 phone checks, and whether each check has passed. No browser APIs. */
 
+import { MAX_SPREAD_MS } from './audio/calibration';
+
 export interface CalibrationEntry {
   kind: 'calibration';
   at: string;
@@ -58,6 +60,11 @@ export interface Check {
 }
 
 export const LONG_SECONDS = 180;
+/** Judged from the numbers, so results saved before the limit changed are treated the same way. */
+function worked(c: CalibrationEntry): boolean {
+  return c.ok || (c.problem === 'uneven' && c.spreadMs !== null && c.spreadMs <= MAX_SPREAD_MS);
+}
+
 const ENOUGH_CLICKS = 0.8;
 
 const ms = (v: number) => `${v.toFixed(1)} ms`;
@@ -78,7 +85,7 @@ function repeat(cals: CalibrationEntry[]): Check {
   const base = { id: 'repeat', title: 'Five calibrations in a row agree within 2 ms' } as const;
   const last = cals.slice(-5);
   if (last.length < 5) return { ...base, state: 'todo', detail: `${last.length} of 5 done` };
-  const failed = last.filter((c) => !c.ok).length;
+  const failed = last.filter((c) => !worked(c)).length;
   if (failed) return { ...base, state: 'fail', detail: `${failed} of the last 5 did not work` };
   const spread = range(last.map((c) => c.delayMs!));
   return { ...base, state: spread <= 2 ? 'pass' : 'fail', detail: `They differ by ${ms(spread)}` };
@@ -86,7 +93,7 @@ function repeat(cals: CalibrationEntry[]): Check {
 
 function reopen(cals: CalibrationEntry[]): Check {
   const base = { id: 'reopen', title: 'Closing and reopening changes it by less than 5 ms' } as const;
-  const good = cals.filter((c) => c.ok);
+  const good = cals.filter(worked);
   const session = good.at(-1)?.session;
   const first = good.find((c) => c.session === session);
   const before = good.filter((c) => c.session !== session).at(-1);

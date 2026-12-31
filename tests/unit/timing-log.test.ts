@@ -20,6 +20,11 @@ describe('phone checks', () => {
     expect(states([100, 101, 100.5, 102.1, 100].map((v) => cal(v))).repeat).toBe('fail');
     expect(states([cal(100), cal(100), cal(100), cal(100, 'a', false), cal(100)]).repeat).toBe('fail');
   });
+  it('accepts earlier results that the new limit allows', () => {
+    const old = (spreadMs: number): Entry => ({ ...cal(100, 'a', false), problem: 'uneven', spreadMs }) as Entry;
+    expect(states([4, 4, 4, 4, 4].map(old)).repeat).toBe('pass');
+    expect(states([4, 4, 40, 4, 4].map(old)).repeat).toBe('fail');
+  });
   it('compares the first calibration after reopening with the last before', () => {
     expect(states([cal(100), cal(104, 'b'), cal(140, 'b')]).reopen).toBe('pass');
     expect(states([cal(100), cal(94, 'b')]).reopen).toBe('fail');

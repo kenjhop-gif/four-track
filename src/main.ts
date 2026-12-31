@@ -346,7 +346,7 @@ function stopPlaying(): void {
 
 async function copyResults(): Promise<void> {
   const text = JSON.stringify({
-    version: 3,
+    version: 3.1,
     inputs,
     checks: judge([...store.log], device).map((c) => `${c.state}: ${c.title}. ${c.detail}`),
     device,

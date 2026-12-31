@@ -46,13 +46,13 @@ describe('calibration', () => {
 
   it('asks again when the delay changes part way through', () => {
     const a = capture(9000, 0.5, 0);
-    const b = capture(9150, 0.5, 0); // about 3 ms later
+    const b = capture(9400, 0.5, 0); // about 8 ms later
     const half = a.length >> 1;
     a.set(b.subarray(half), half);
     expect(measureDelay(a, RATE).problem).toBe('uneven');
     const each = measureDelay(a, RATE).eachMs;
     expect(each[0]).toBeCloseTo(9000 / 48, 0);
-    expect(each.at(-1)).toBeCloseTo(9150 / 48, 0);
+    expect(each.at(-1)).toBeCloseTo(9400 / 48, 0);
   });
 });
 

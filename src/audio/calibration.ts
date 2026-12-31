@@ -4,7 +4,8 @@ export const BURSTS = 12;
 const LEAD_SECONDS = 0.6; // lets the microphone settle after it opens
 const GAP_SECONDS = 0.8;
 const MAX_DELAY_SECONDS = 0.7;
-export const MAX_SPREAD_MS = 2;
+/** The plan said 2 ms. Ken raised it on 2026-12-31, after a phone that wobbled by 4 ms still recorded accurately. */
+export const MAX_SPREAD_MS = 6;
 const MIN_GOOD = 9;
 const QUIET = 0.004;
 
