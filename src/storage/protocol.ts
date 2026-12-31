@@ -1,8 +1,9 @@
+import type { MasterSettings, StripSettings } from '../audio/mixer-core';
 import type { PendingTake, Song } from './songs';
 
 export interface MixPart {
   file: string;
-  level: number;
+  strip: StripSettings;
   /** In samples, later if positive. */
   shift: number;
 }
@@ -21,8 +22,8 @@ export interface StorageApi {
   /** Merges the take with what the track held. The take is kept until takeClear(). */
   takeMerge(start: number, end: number, old: string | null): { file: string; length: number };
   takeClear(): void;
-  /** Mixes tracks into one new file. Nothing else changes. */
-  mix(id: string, to: number, parts: MixPart[], limit: number): { file: string; length: number };
+  /** Mixes tracks, with their effects, into one new file. Nothing else changes. */
+  mix(id: string, to: number, parts: MixPart[], master: MasterSettings, limit: number): { file: string; length: number };
   /** A take left behind when the app closed, with how much of it was saved. */
   pending(): (PendingTake & { end: number }) | null;
 }

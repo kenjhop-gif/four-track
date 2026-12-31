@@ -299,4 +299,26 @@ describe('tape', () => {
     expect(worst).toBeLessThan(step * 1.2);
     expect(tape.position).toBe(start + ((300 * RATE) % (end - start)));
   });
+
+  it('changes speed in playback without a click', () => {
+    const tape = new TapeCore(RATE, 1);
+    const block = new Float32Array(tape.blockSize);
+    const step = (2 * Math.PI * 300) / RATE;
+    for (let i = 0; i < block.length; i++) block[i] = Math.sin(i * step);
+    tape.setTrackBlock(0, 0, block);
+    tape.setClick({ ...CLICK, on: false });
+    tape.play(1000);
+    const heard: number[] = [];
+    for (const speed of [1, 2, 0.5, 1.3, 1]) {
+      tape.setSpeed(speed);
+      for (let i = 0; i < 90; i++) {
+        const out = new Float32Array(128);
+        tape.process(null, [out], new Float32Array(128));
+        heard.push(...out);
+      }
+    }
+    let bend = 0;
+    for (let i = 2; i < heard.length; i++) bend = Math.max(bend, Math.abs(heard[i] - 2 * heard[i - 1] + heard[i - 2]));
+    expect(bend).toBeLessThan((2 * step) ** 2 * 1.3);
+  });
 });

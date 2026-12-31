@@ -189,6 +189,9 @@ export interface KnobOptions {
   centred?: boolean;
   show: (v: number) => string;
   change: (v: number) => void;
+  /** While dragging, anything this close to `reset` settles on it. */
+  catches?: number;
+  disabled?: boolean;
 }
 
 const SWEEP = 270;
@@ -214,6 +217,7 @@ export function knob(o: KnobOptions): { el: HTMLElement; set(v: number): void; n
   track.setAttribute('d', curve(-SWEEP / 2, SWEEP / 2));
   const dial = h('div', { className: 'knob', tabIndex: 0, attrs: { role: 'slider', 'aria-valuemin': String(o.min), 'aria-valuemax': String(o.max), 'aria-label': o.label } });
   dial.append(svg);
+  if (o.disabled) dial.setAttribute('aria-disabled', 'true');
   const text = h('span', { className: 'knob-value' });
   const el = o.label ? h('div', { className: 'knob-box' }, h('span', { textContent: o.label }), dial, text) : dial;
 
@@ -236,12 +240,15 @@ export function knob(o: KnobOptions): { el: HTMLElement; set(v: number): void; n
   let drag: { x: number; y: number; from: number } | null = null;
   let lastTap = 0;
   dial.onpointerdown = (e) => {
+    if (o.disabled) return;
     dial.setPointerCapture(e.pointerId);
     drag = { x: e.clientX, y: e.clientY, from: value };
   };
   dial.onpointermove = (e) => {
     // The whole range takes about 160 pixels, whatever the size of the knob.
-    if (drag) turn(drag.from + ((e.clientX - drag.x + drag.y - e.clientY) / 160) * (o.max - o.min));
+    if (!drag) return;
+    const v = drag.from + ((e.clientX - drag.x + drag.y - e.clientY) / 160) * (o.max - o.min);
+    turn(o.catches && Math.abs(v - o.reset) < o.catches ? o.reset : v);
   };
   dial.onpointerup = (e) => {
     const still = drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6;
@@ -255,7 +262,7 @@ export function knob(o: KnobOptions): { el: HTMLElement; set(v: number): void; n
       ArrowUp: value + o.step, ArrowRight: value + o.step, ArrowDown: value - o.step, ArrowLeft: value - o.step,
       PageUp: value + o.step * 5, PageDown: value - o.step * 5, Home: o.min, End: o.max,
     }[e.key];
-    if (to === undefined) return;
+    if (to === undefined || o.disabled) return;
     e.preventDefault();
     turn(to);
   };

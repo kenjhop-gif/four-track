@@ -1,22 +1,21 @@
 /** The song format, and changes to it. No browser APIs. */
 
+import { NEUTRAL_MASTER, NEUTRAL_STRIP } from '../audio/mixer-core';
+import type { MasterSettings, StripSettings } from '../audio/mixer-core';
+
 export const RATE = 48000;
 export const TRACK_COUNT = 4;
 
-export interface Track {
+/** Level, pan and effects are described with StripSettings. */
+export interface Track extends Omit<StripSettings, 'audible'> {
   name: string;
   /** File name inside the song's folder, or null when empty. */
   file: string | null;
   /** In samples. */
   length: number;
-  level: number;
-  /** -1 to 1. */
-  pan: number;
   mute: boolean;
   solo: boolean;
   nudgeMs: number;
-  echo: { amount: number; timeMs: number; repeats: number };
-  reverb: number;
 }
 
 /** What tracks held before the last recording, clear or merge. */
@@ -30,7 +29,7 @@ export interface UndoTrack {
   file: string | null;
   length: number;
   /** Settings to put back too. Only a merge changes any. */
-  settings?: Pick<Track, 'level' | 'pan' | 'nudgeMs' | 'solo' | 'mute'>;
+  settings?: Partial<Track>;
 }
 
 export interface Song {
@@ -41,6 +40,8 @@ export interface Song {
   updatedAt: string;
   sampleRate: 48000;
   speed: number;
+  /** Master level, shared echo and reverb. */
+  master: MasterSettings;
   /** null means use the app's default colour. */
   background: string | null;
   /** Colour of outlines and waveforms. null means use the app's choice. */
@@ -62,6 +63,12 @@ export interface PendingTake {
   startedAt: string;
 }
 
+/** A track's sound with nothing done to it. */
+function cleanSound(): Omit<StripSettings, 'audible'> {
+  const { audible: _, ...rest } = structuredClone(NEUTRAL_STRIP);
+  return rest;
+}
+
 export function newSong(name: string, now = new Date()): Song {
   const at = now.toISOString();
   return {
@@ -72,6 +79,7 @@ export function newSong(name: string, now = new Date()): Song {
     updatedAt: at,
     sampleRate: RATE,
     speed: 1,
+    master: structuredClone(NEUTRAL_MASTER),
     background: null,
     lines: null,
     bookmark: null,
@@ -81,13 +89,11 @@ export function newSong(name: string, now = new Date()): Song {
       name: `Track ${i + 1}`,
       file: null,
       length: 0,
-      level: 0.8,
-      pan: 0,
       mute: false,
       solo: false,
       nudgeMs: 0,
-      echo: { amount: 0, timeMs: 350, repeats: 3 },
-      reverb: 0,
+      ...cleanSound(),
+      level: 0.8,
     })),
     undo: null,
   };
@@ -108,6 +114,11 @@ export function nextName(existing: string[], base = 'Song'): string {
 export function isAudible(song: Song, track: number): boolean {
   const t = song.tracks[track];
   return !t.mute && (t.solo || !song.tracks.some((o) => o.solo));
+}
+
+export function stripOf(song: Song, track: number): StripSettings {
+  const { level, pan, hpf, lo, mid, hi, freq, comp, drive, char, echo, reverb, send } = song.tracks[track];
+  return { level, pan, hpf, lo, mid, hi, freq, comp, drive, char, echo, reverb, send, audible: isAudible(song, track) };
 }
 
 /** Swaps in new audio for a track and remembers the old audio for Undo. */
@@ -137,19 +148,13 @@ export function applyMerge(song: Song, from: number[], to: number, file: string,
   song.undo = {
     label: `Merged ${from.length} tracks`,
     tracks: touched.map((track) => {
-      const { file, length, level, pan, nudgeMs, solo, mute } = song.tracks[track];
-      return { track, file, length, settings: { level, pan, nudgeMs, solo, mute } };
+      const { name: _, ...before } = structuredClone(song.tracks[track]);
+      return { track, file: before.file, length: before.length, settings: before };
     }),
   };
   for (const i of touched) Object.assign(song.tracks[i], { file: null, length: 0, nudgeMs: 0, solo: false });
-  // Levels are already in the audio, so the result plays as it is.
-  Object.assign(song.tracks[to], { file, length, level: 1, pan: 0, mute: false });
-}
-
-/** Adds one track into a mix. `shift` moves it later, in samples. */
-export function addToMix(mix: Float32Array, audio: Float32Array, level: number, shift: number): void {
-  const end = Math.min(mix.length, audio.length + shift);
-  for (let i = Math.max(0, shift); i < end; i++) mix[i] += audio[i - shift] * level;
+  // Levels and effects are already in the audio, so the result plays as it is.
+  Object.assign(song.tracks[to], cleanSound(), { file, length, mute: false });
 }
 
 export const MIN_BPM = 40;
@@ -235,7 +240,12 @@ export function parseSong(text: string): Song | null {
   return {
     ...base,
     ...raw,
-    tracks: raw.tracks.map((t, i) => ({ ...base.tracks[i], ...t })),
+    master: {
+      level: raw.master?.level ?? base.master.level,
+      echo: { ...base.master.echo, ...raw.master?.echo },
+      reverb: { ...base.master.reverb, ...raw.master?.reverb },
+    },
+    tracks: raw.tracks.map((t, i) => ({ ...base.tracks[i], ...t, echo: { ...base.tracks[i].echo, ...t.echo } })),
     undo: readUndo(raw.undo),
   } as Song;
 }

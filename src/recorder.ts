@@ -7,7 +7,7 @@ import { prefs } from './prefs';
 import { Store } from './store';
 import { StorageError } from './storage/storage';
 import type { Storage } from './storage/storage';
-import { applyMerge, beatLength, defaultLoop, isAudible, PEAK_STEP, RATE, replaceTrack, songLength, TRACK_COUNT, undo } from './storage/songs';
+import { applyMerge, beatLength, defaultLoop, PEAK_STEP, RATE, replaceTrack, songLength, stripOf, TRACK_COUNT, undo } from './storage/songs';
 import type { Song, Track } from './storage/songs';
 
 export type Mode = 'idle' | 'busy' | 'playing' | 'recording';
@@ -40,6 +40,8 @@ export class Recorder {
 
   onChange: () => void = () => {};
   onTick: (s: Status) => void = () => {};
+  /** Levels keep coming after the tape stops, while echoes fade. */
+  onLevels: (s: Status) => void = () => {};
   onNotice: (id: string, text: string | null) => void = () => {};
   /** Asks whether to measure the delay before an overdub. Resolves false to stop and not record. */
   askToMeasure: (why: MeasureReason) => Promise<boolean> = async () => true;
@@ -59,11 +61,16 @@ export class Recorder {
   private accepted = '';
   /** Where the last playback started from. */
   private passFrom = 0;
+  /** The song the mixer was last set up for. */
+  private mixed: Song | null = null;
   /** Where recording will begin, while counting in or waiting for the loop. */
   beginsAt = 0;
 
   constructor(private readonly storage: Storage) {
-    this.engine.onStatus = (s) => this.tick(s);
+    this.engine.onStatus = (s) => {
+      this.tick(s);
+      this.onLevels(s);
+    };
     this.engine.onBegan = (at) => this.began(at);
     this.engine.onMicLost = () => {
       if (this.mode === 'recording') void this.stop('The microphone stopped, so the recording ended early. Everything up to then is saved.');
@@ -150,9 +157,9 @@ export class Recorder {
     try {
       const parts = from.map((i) => {
         const t = song.tracks[i];
-        return { file: t.file!, level: t.level, shift: Math.round((t.nudgeMs / 1000) * RATE) };
+        return { file: t.file!, strip: stripOf(song, i), shift: Math.round((t.nudgeMs / 1000) * RATE) };
       });
-      const { file, length } = await this.storage.mix(song.id, to, parts, MAX_LENGTH);
+      const { file, length } = await this.storage.mix(song.id, to, parts, song.master, MAX_LENGTH);
       this.edit((s) => applyMerge(s, from, to, file, length));
       for (const t of new Set([...from, to])) await this.loadPeaks(t);
       await this.saveNow();
@@ -161,6 +168,10 @@ export class Recorder {
       this.report(e);
     }
     this.set('idle', '');
+  }
+
+  setSpeed(speed: number): void {
+    if (!this.locked) this.edit((s) => (s.speed = speed));
   }
 
   /** Goes back to the nearest of the bookmark, the loop's start and the song's start. */
@@ -349,7 +360,8 @@ export class Recorder {
     }
     this.onNotice('ready', null);
     const options: RecordOptions = song.loop.on ? { at: song.loop.start } : { asHeard: true };
-    this.engine.punchIn(this.position, this.useDelay(song), this.armed, (i, data) => this.keep(i, data), options);
+    const delay = this.useDelay(song);
+    this.engine.punchIn(this.position - delay * song.speed, delay, this.armed, (i, data) => this.keep(i, data), options);
     this.recordingBegins(song, options.at ?? this.position);
     this.wakeLock ??= (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
   }
@@ -386,7 +398,7 @@ export class Recorder {
   private useDelay(song: Song): number {
     const known = this.delays.delay(this.device);
     const { base, output } = this.engine.reportedLatencyMs;
-    const ms = (known?.delayMs ?? base + output) - this.delays.nudge(this.device) + song.tracks[this.armed].nudgeMs;
+    const ms = (known?.delayMs ?? base + output) - this.delays.nudge(this.device) + song.tracks[this.armed].nudgeMs / song.speed;
     this.delayUsed = (ms / 1000) * RATE;
     return this.delayUsed;
   }
@@ -554,13 +566,15 @@ export class Recorder {
       this.engine.setTrack(t, file ? await this.storage.read(song.id, file, BLOCK_SECONDS * RATE) : []);
       this.loaded[t] = file;
     }
-    this.applyMix();
+    this.applyMix(this.mixed !== song);
+    this.mixed = song;
   }
 
-  private applyMix(): void {
+  private applyMix(fresh = false): void {
     const song = this.song;
     if (!song) return;
-    this.engine.setMix(song.tracks.map((t, i) => ({ level: t.level, pan: t.pan, audible: isAudible(song, i) })));
+    this.engine.setMix(song.tracks.map((_, i) => stripOf(song, i)), song.master, fresh);
+    if (!this.locked || this.mode === 'busy') this.engine.setSpeed(song.speed);
     const { on, bpm, beats, level } = song.click;
     this.engine.setClick({ on, bpm, beats, level });
     if (!this.locked || this.mode === 'busy') this.engine.setLoop(song.loop);
@@ -572,7 +586,7 @@ export class Recorder {
     if (!this.song || !s.playing || (this.mode !== 'playing' && this.mode !== 'recording')) return;
     this.position = s.position;
     if (this.mode === 'recording' && this.live) {
-      const at = Math.floor((s.position - this.delayUsed - this.live.from) / PEAK_STEP);
+      const at = Math.floor((s.position - this.delayUsed * this.song.speed - this.live.from) / PEAK_STEP);
       if (at >= 0 && at < this.live.peaks.length) {
         this.live.peaks[at] = Math.max(this.live.peaks[at], s.peak);
         if (at > 0 && !this.live.peaks[at - 1]) this.live.peaks[at - 1] = s.peak;

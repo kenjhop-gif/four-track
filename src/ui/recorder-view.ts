@@ -4,7 +4,8 @@ import type { Recorder } from '../recorder';
 import { beatLength, formatTime, isAudible, PEAK_STEP, RATE, songLength, TRACK_COUNT } from '../storage/songs';
 import { h, icon, knob, onHold } from './dom';
 import type { Panel } from './dom';
-import { mixerPanel, panText, trackPanel } from './sheets';
+import { mixerPanel, panText, speedText, trackPanel } from './sheets';
+import type { MixerPage } from './sheets';
 
 export interface RecorderActions {
   help(): void;
@@ -19,9 +20,10 @@ const SKIP = 15 * RATE;
 export interface RecorderView {
   el: HTMLElement;
   update(): void;
-  tick(s: Status): void;
+  tick(): void;
+  levels(s: Status): void;
   notice(id: string, text: string | null): void;
-  merge(): void;
+  mixer(page: MixerPage): void;
 }
 
 /** The main screen: four mixer strips over a strip of tape and the transport. Built once per song. */
@@ -46,11 +48,15 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     const fader = h('input', { type: 'range', className: 'fader', min: '0', max: '1.25', step: '0.01' });
     fader.oninput = () => rec.editTrack(i, (t) => (t.level = Number(fader.value)));
     fader.ondblclick = () => rec.editTrack(i, (t) => (t.level = 1));
-    const meter = h('div', { className: 'meter-fill' });
+    const bars = [0, 1].map(() => {
+      const fill = h('div', { className: 'meter-fill' });
+      const hold = h('div', { className: 'meter-hold', hidden: true });
+      return { fill, hold, el: h('div', { className: 'meter' }, fill, hold), top: 0, since: 0 };
+    });
     const arm = h('button', { type: 'button', className: 'arm', textContent: 'R' });
     const mute = h('button', { type: 'button', textContent: 'M' });
     const solo = h('button', { type: 'button', textContent: 'S' });
-    open.onclick = () => openPanel(trackPanel(rec, i, closePanel));
+    open.onclick = () => openPanel(trackPanel(rec, i, closePanel, () => mixer('effects')));
     arm.onclick = () => {
       rec.armed = i;
       update();
@@ -58,24 +64,25 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     mute.onclick = () => rec.editTrack(i, (t) => (t.mute = !t.mute));
     solo.onclick = () => rec.editTrack(i, (t) => (t.solo = !t.solo));
     const el = h('section', { className: 'track' }, open, word, pan.el,
-      h('div', { className: 'fader-row' }, fader, h('div', { className: 'meter', attrs: { 'aria-hidden': 'true' } }, meter)),
+      h('div', { className: 'fader-row' }, fader, h('div', { className: 'meters', attrs: { 'aria-hidden': 'true' } }, ...bars.map((b) => b.el))),
       arm, h('div', { className: 'mute-solo' }, mute, solo));
-    return { el, open, word, pan, fader, meter, arm, mute, solo };
+    return { el, open, word, pan, fader, bars, arm, mute, solo };
   });
-  const mixer = h('div', { className: 'tracks' }, ...strips.map((s) => s.el));
+  const board = h('div', { className: 'tracks' }, ...strips.map((s) => s.el));
 
   // ---- panels, which take the place of the strips so the transport stays in reach ----
 
   let panel: Panel | null = null;
-  const stage = h('div', { className: 'stage' }, mixer);
+  const stage = h('div', { className: 'stage' }, board);
   function openPanel(p: Panel): void {
     panel = p;
     stage.replaceChildren(p.el);
     p.el.querySelector<HTMLElement>('header button')?.focus({ preventScroll: true });
   }
+  const mixer = (page: MixerPage) => openPanel(mixerPanel(rec, page, closePanel));
   function closePanel(): void {
     panel = null;
-    stage.replaceChildren(mixer);
+    stage.replaceChildren(board);
     update();
   }
 
@@ -100,7 +107,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     const b = h('button', { type: 'button', className: 'tool' }, icon(kind), h('span', { textContent: label }));
     b.onclick = toggle;
     const info = h('button', { type: 'button', className: 'tool-info' });
-    info.onclick = () => openPanel(mixerPanel(rec, kind, closePanel));
+    info.onclick = () => mixer(kind);
     return { b, info };
   };
   const loop = tool('loop', 'Loop', () => rec.toggleLoop());
@@ -205,7 +212,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     el.classList.toggle('is-empty', mode === 'idle' && length === 0 && !song.click.on && !song.loop.on);
     name.textContent = song.name;
     name.setAttribute('aria-label', `Rename ${song.name}`);
-    state.textContent = rec.status;
+    state.textContent = rec.status || (song.speed === 1 ? '' : speedText(song.speed));
     strips.forEach((s, i) => {
       const t = song.tracks[i];
       const armed = i === rec.armed;
@@ -224,7 +231,6 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
       s.el.classList.toggle('recording', armed && recording);
       s.el.classList.toggle('waiting', armed && waiting);
       s.word.textContent = armed && recording ? 'Recording' : armed && waiting ? 'Get ready' : t.file ? '' : 'Empty';
-      if (mode !== 'playing' && mode !== 'recording') s.meter.style.height = '0';
     });
     menu.disabled = name.disabled = mode === 'busy' || mode === 'recording';
     start.disabled = back.disabled = forward.disabled = locked;
@@ -262,15 +268,11 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     panelState = now;
   }
 
-  function tick(s: Status): void {
+  function tick(): void {
     if (span() !== shown) update();
     place();
     position.value = String(rec.position / RATE);
     const recording = rec.mode === 'recording' && !!rec.live;
-    strips.forEach((strip, i) => {
-      const level = recording && i === rec.armed ? s.peak : s.tracks[i];
-      strip.meter.style.height = `${level > 0 ? Math.max(0, Math.min(100, 100 + (20 * Math.log10(level)) / 0.6)) : 0}%`;
-    });
     if (recording) {
       draw(rec.armed);
       state.textContent = `Recording, ${formatTime(LIMIT - rec.position)} left`;
@@ -278,6 +280,33 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
       const wait = rec.beginsAt - rec.position;
       state.textContent = wait > 0 ? `Count-in: ${Math.ceil(wait / beatLength(rec.song))}` : 'Waiting for the loop to start';
     }
+  }
+
+  let still = false;
+  function levels(s: Status): void {
+    const silent = s.tracks.every((v) => v === 0) && rec.mode !== 'recording';
+    const recording = rec.mode === 'recording' && !!rec.live;
+    if (silent && still) return;
+    still = silent;
+    for (const [i, strip] of strips.entries()) {
+      for (const [side, bar] of strip.bars.entries()) {
+        showLevel(bar, recording && i === rec.armed ? s.peak : s.tracks[i * 2 + side]);
+        if (bar.top > 0) still = false;
+      }
+    }
+  }
+
+  /** The bar falls back smoothly, and its line stays at the latest peak for a second. */
+  function showLevel(bar: (typeof strips)[0]['bars'][0], level: number): void {
+    const now = performance.now();
+    const height = level > 0.001 ? Math.min(100, 100 + (20 * Math.log10(level)) / 0.6) : 0;
+    if (height >= bar.top || now - bar.since > 1000) {
+      bar.top = Math.max(height, height >= bar.top ? 0 : bar.top - 4);
+      if (height >= bar.top) bar.since = now;
+    }
+    bar.fill.style.transform = `scaleY(${height / 100})`;
+    bar.hold.style.bottom = `${bar.top}%`;
+    bar.hold.hidden = bar.top <= 0;
   }
 
   function notice(id: string, text: string | null): void {
@@ -290,5 +319,5 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     notices.append(p);
   }
 
-  return { el, update, tick, notice, merge: () => openPanel(mixerPanel(rec, 'master', closePanel)) };
+  return { el, update, tick, levels, notice, mixer };
 }

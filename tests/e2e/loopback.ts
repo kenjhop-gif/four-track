@@ -63,7 +63,7 @@ export async function savedTracks(page: Page): Promise<(number[] | null)[]> {
 export const play = (page: Page, on: boolean) => page.evaluate((v) => (window as unknown as { __play: (on: boolean) => void }).__play(v), on);
 
 /** Fills the open song's tracks with steady tones, then opens it again. */
-export async function putTracks(page: Page, tones: { seconds: number; freq: number; level: number }[]): Promise<void> {
+export async function putTracks(page: Page, tones: { seconds: number; freq: number; level: number; /** Silent after this. */ until?: number }[]): Promise<void> {
   await page.goBack();
   await expect(page.locator('.song')).toHaveCount(1);
   await page.evaluate(async (tones) => {
@@ -72,8 +72,8 @@ export async function putTracks(page: Page, tones: { seconds: number; freq: numb
       const d = dir as FileSystemDirectoryHandle;
       const file = await d.getFileHandle('song.json');
       const song = JSON.parse(await (await file.getFile()).text());
-      for (const [t, { seconds, freq, level }] of tones.entries()) {
-        const audio = new Float32Array(48000 * seconds).map((_, i) => level * Math.sin((2 * Math.PI * freq * i) / 48000));
+      for (const [t, { seconds, freq, level, until = seconds }] of tones.entries()) {
+        const audio = new Float32Array(48000 * seconds).map((_, i) => (i >= until * 48000 ? 0 : level) * Math.sin((2 * Math.PI * freq * i) / 48000));
         const out = await (await d.getFileHandle(`tone${t}.f32`, { create: true })).createWritable();
         await out.write(audio);
         await out.close();

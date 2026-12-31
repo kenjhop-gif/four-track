@@ -112,8 +112,6 @@ export class TapeCore {
   probeFinished = false;
   /** A take block that is full and will not be written again in this pass. The caller resets it to -1. */
   doneBlock = -1;
-  /** Highest value played on each track since the caller last reset it. */
-  readonly trackPeaks: Float32Array;
 
   private openBlock = -1;
   /** The track being replaced. It stays silent while the recording runs. */
@@ -130,6 +128,9 @@ export class TapeCore {
   private readonly offsets: Float64Array;
 
   private speed = 1;
+  /** The speed is on its way here, over about a twentieth of a second, like a motor. */
+  private speedTo = 1;
+  private readonly motor: number;
   private loop: Loop = { on: false, start: 0, end: 0 };
   private click: ClickSettings = { on: true, bpm: 120, beats: 4 };
   private readonly clickHigh: Float32Array;
@@ -154,7 +155,7 @@ export class TapeCore {
     this.blockSize = sampleRate * BLOCK_SECONDS;
     this.maxLength = sampleRate * MAX_SECONDS;
     this.takeBlockSize = sampleRate * TAKE_BLOCK_SECONDS;
-    this.trackPeaks = new Float32Array(trackCount);
+    this.motor = 1 - Math.exp(-1 / (0.05 * sampleRate));
     this.fade = Math.round(sampleRate * FADE_SECONDS);
     this.offsets = new Float64Array(trackCount);
     const blocks = MAX_SECONDS / BLOCK_SECONDS;
@@ -185,7 +186,8 @@ export class TapeCore {
   /** Speed and loop are locked while a take is being captured. Returns false if refused. */
   setSpeed(speed: number): boolean {
     if (this.takeActive) return false;
-    this.speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed));
+    this.speedTo = Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed));
+    if (!this.playing) this.speed = this.speedTo;
     return true;
   }
 
@@ -205,6 +207,7 @@ export class TapeCore {
   // ---- transport ----
 
   play(from = this.position): void {
+    this.speed = this.takeActive ? this.speed : this.speedTo;
     this.position = from;
     this.playedFrom = this.frame;
     this.playing = true;
@@ -221,6 +224,7 @@ export class TapeCore {
    */
   record(delay: number, track = -1, { at, asHeard = false }: RecordOptions = {}): boolean {
     if (this.takeActive) return false;
+    this.speed = this.speedTo;
     this.armed = track;
     this.held = false;
     this.openBlock = -1;
@@ -281,8 +285,11 @@ export class TapeCore {
 
   process(input: Float32Array | null, trackOut: Float32Array[], clickOut: Float32Array): void {
     const frames = clickOut.length;
-    const speed = this.speed;
     for (let i = 0; i < frames; i++) {
+      if (this.speed !== this.speedTo && !this.takeActive) {
+        this.speed += (this.speedTo - this.speed) * this.motor;
+        if (Math.abs(this.speedTo - this.speed) < 1e-5) this.speed = this.speedTo;
+      }
       const sample = input ? input[i] : 0;
       const loud = Math.abs(sample);
       if (loud > this.inputPeak) this.inputPeak = loud;
@@ -303,8 +310,6 @@ export class TapeCore {
           const gain = t === this.armed ? this.armedGain : 1;
           const v = gain === 0 ? 0 : gain * this.readLooped(this.tracks[t], at, this.offsets[t]);
           trackOut[t][i] = v;
-          const size = Math.abs(v);
-          if (size > this.trackPeaks[t]) this.trackPeaks[t] = size;
         }
         if (this.click.on) monitor = this.clickAt(at);
         this.position = this.advance(at);
@@ -315,7 +320,7 @@ export class TapeCore {
 
       if (this.takeActive) {
         const due = this.frame - this.tail;
-        if (due >= this.recordFrom && due < this.recordUntil) this.writeFrame(due, speed);
+        if (due >= this.recordFrom && due < this.recordUntil) this.writeFrame(due, this.speed);
         if (due + 1 >= this.recordUntil) {
           this.takeActive = false;
           this.takeFinished = true;

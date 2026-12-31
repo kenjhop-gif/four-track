@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addToMix, applyMerge, canMerge, defaultLoop, filesInUse, formatTime, isAudible, mergeTake, newSong, nextName, parseSong, peaksOf, PEAK_STEP, replaceTrack, snap, songLength, undo } from '../../src/storage/songs';
+import { applyMerge, canMerge, defaultLoop, filesInUse, formatTime, isAudible, mergeTake, newSong, nextName, parseSong, peaksOf, PEAK_STEP, replaceTrack, snap, songLength, stripOf, undo } from '../../src/storage/songs';
 
 describe('songs', () => {
   it('undo brings back what the track held, once', () => {
@@ -86,11 +86,25 @@ describe('songs', () => {
     expect(canMerge(s.tracks[0])).toBe(false);
   });
 
-  it('mixes with level and shift, in both directions', () => {
-    const mix = new Float32Array(5);
-    addToMix(mix, new Float32Array([1, 2, 3]), 0.5, 1);
-    addToMix(mix, new Float32Array([4, 5, 6]), 1, -1);
-    expect([...mix]).toEqual([5, 6.5, 1, 1.5, 0]);
+  it('merging clears the effects, because they are in the audio, and undo restores them', () => {
+    const s = newSong('A');
+    replaceTrack(s, 0, 'a.f32', 100, '');
+    replaceTrack(s, 1, 'b.f32', 200, '');
+    Object.assign(s.tracks[0], { char: 0.7, reverb: 0.5, echo: { amount: 0.6, timeMs: 200, repeats: 5 } });
+    const before = structuredClone(s.tracks);
+    applyMerge(s, [0, 1], 0, 'm.f32', 200);
+    expect(s.tracks[0]).toMatchObject({ char: 0, reverb: 0, echo: { amount: 0 } });
+    undo(s);
+    expect(s.tracks).toEqual(before);
+  });
+
+  it('gives songs from before the effects a clean sound', () => {
+    const s = JSON.parse(JSON.stringify(newSong('A')));
+    delete s.master;
+    for (const t of s.tracks) for (const k of ['hpf', 'lo', 'mid', 'hi', 'freq', 'comp', 'drive', 'char', 'send']) delete t[k];
+    const song = parseSong(JSON.stringify(s))!;
+    expect(song.master.level).toBe(1);
+    expect(stripOf(song, 0)).toMatchObject({ level: 0.8, comp: 0, lo: 0, audible: true });
   });
 
   it('still undoes a change saved by the first version', () => {

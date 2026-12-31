@@ -1,5 +1,6 @@
 import type { Reply, Request, StorageApi } from './protocol';
-import { addToMix, filesInUse, mergeTake, newSong, parseSong, peaksOf } from './songs';
+import { renderMono } from '../audio/render';
+import { filesInUse, mergeTake, newSong, parseSong, peaksOf, RATE } from './songs';
 import type { PendingTake, Song } from './songs';
 
 /**
@@ -54,7 +55,17 @@ async function writeAudio(dir: FileSystemDirectoryHandle, name: string, audio: F
   }
 }
 
-const freshName = (track: number) => `track${track + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
+/**
+ * Files made for a song that has not been saved with them yet. A save already on its way, from
+ * before the file existed, must not clear them out as unused.
+ */
+const unclaimed = new Set<string>();
+
+function freshName(track: number): string {
+  const name = `track${track + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
+  unclaimed.add(name);
+  return name;
+}
 
 function closeTake(): void {
   takeFile?.close();
@@ -77,8 +88,9 @@ const api: Async<StorageApi> = {
     await writeText(dir, 'song.json', JSON.stringify(song));
     const keep = filesInUse(song);
     const old: string[] = [];
-    for await (const name of dir.keys()) if (name.endsWith('.f32') && !keep.has(name)) old.push(name);
+    for await (const name of dir.keys()) if (name.endsWith('.f32') && !keep.has(name) && !unclaimed.has(name)) old.push(name);
     for (const name of old) await dir.removeEntry(name);
+    for (const name of keep) unclaimed.delete(name);
   },
 
   async remove(id) {
@@ -153,16 +165,27 @@ const api: Async<StorageApi> = {
     for (const name of ['take.json', 'take.f32']) await dir.removeEntry(name).catch(() => {});
   },
 
-  async mix(id, to, parts, limit) {
+  async mix(id, to, parts, master, limit) {
     const dir = await songDir(id);
-    let length = 0;
-    for (const p of parts) length = Math.max(length, (await (await dir.getFileHandle(p.file)).getFile()).size / BYTES + p.shift);
-    const mix = new Float32Array(Math.min(limit, Math.floor(length)));
-    // One at a time, so only one source is in memory along with the result.
-    for (const p of parts) addToMix(mix, await readAudio(dir, p.file), p.level, p.shift);
+    const sources = await Promise.all(parts.map(async (p) => {
+      const file = await (await dir.getFileHandle(p.file)).getFile();
+      return {
+        length: Math.floor(file.size / BYTES), strip: p.strip, shift: p.shift,
+        read: async (from: number, end: number) => new Float32Array(await file.slice(from * BYTES, end * BYTES).arrayBuffer()),
+      };
+    }));
     const file = freshName(to);
-    await writeAudio(dir, file, mix);
-    return { file, length: mix.length };
+    const out = await (await dir.getFileHandle(file, { create: true })).createSyncAccessHandle();
+    try {
+      const length = await renderMono(RATE, sources, master, limit, (audio, at) => {
+        const written = out.write(audio as Float32Array<ArrayBuffer>, { at: at * BYTES });
+        if (written !== audio.byteLength) throw new DOMException('Storage is full', 'QuotaExceededError');
+      });
+      out.flush();
+      return { file, length };
+    } finally {
+      out.close();
+    }
   },
 
   async pending() {

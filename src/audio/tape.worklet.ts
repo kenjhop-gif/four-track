@@ -1,4 +1,5 @@
 import { TapeCore } from './tape-core';
+import { MixerCore } from './mixer-core';
 import { TRACKS } from './messages';
 import type { FromWorklet, ToWorklet } from './messages';
 
@@ -11,7 +12,8 @@ const UPDATES_PER_SECOND = 30;
 
 class TapeProcessor extends AudioWorkletProcessor {
   private readonly core = new TapeCore(sampleRate, TRACKS);
-  private readonly trackOut: Float32Array[] = Array.from({ length: TRACKS }, () => new Float32Array(0));
+  private readonly mixer = new MixerCore(sampleRate, TRACKS);
+  private readonly trackOut: Float32Array[] = Array.from({ length: TRACKS }, () => new Float32Array(128));
   private capture: Float32Array | null = null;
   private sinceUpdate = 0;
   private wasPlaying = false;
@@ -43,6 +45,13 @@ class TapeProcessor extends AudioWorkletProcessor {
       case 'loop':
         core.setLoop(m.loop);
         break;
+      case 'speed':
+        core.setSpeed(m.speed);
+        break;
+      case 'mix':
+        this.mixer.set(m.strips, m.master);
+        if (m.fresh) this.mixer.snap();
+        break;
       case 'stop':
         core.stop();
         break;
@@ -68,9 +77,11 @@ class TapeProcessor extends AudioWorkletProcessor {
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const core = this.core;
-    const click = outputs[TRACKS][0];
-    for (let t = 0; t < TRACKS; t++) this.trackOut[t] = outputs[t][0];
+    const [mix, [click]] = outputs;
+    // Browsers may one day use larger blocks than 128.
+    if (this.trackOut[0].length !== click.length) for (let t = 0; t < TRACKS; t++) this.trackOut[t] = new Float32Array(click.length);
     core.process(inputs[0].length > 0 ? inputs[0][0] : null, this.trackOut, click);
+    this.mixer.process(this.trackOut, mix[0], mix[1]);
 
     if (core.beganAt >= 0) {
       this.send({ type: 'began', at: core.beganAt });
@@ -100,10 +111,10 @@ class TapeProcessor extends AudioWorkletProcessor {
         playing: core.playing,
         recording: core.takeActive,
         peak: core.inputPeak,
-        tracks: Array.from(core.trackPeaks),
+        tracks: Array.from(this.mixer.peaks),
       });
       core.inputPeak = 0;
-      core.trackPeaks.fill(0);
+      this.mixer.peaks.fill(0);
     }
     return true;
   }

@@ -1,7 +1,7 @@
 import workletUrl from './tape.worklet.ts?worker&url';
 import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './tape-core';
 import type { ClickSettings, Loop, RecordOptions } from './tape-core';
-import { TRACKS } from './messages';
+import type { MasterSettings, StripSettings } from './mixer-core';
 import type { Blocks, FromWorklet, ToWorklet } from './messages';
 import { makeTestSignal, measureDelay } from './calibration';
 import type { CalibrationResult } from './calibration';
@@ -29,15 +29,9 @@ export interface Status {
   position: number;
   playing: boolean;
   recording: boolean;
-  /** Input level, then the level of each track. */
+  /** Input level, then each track's level on the left and the right. */
   peak: number;
   tracks: number[];
-}
-
-export interface TrackMix {
-  level: number;
-  pan: number;
-  audible: boolean;
 }
 
 /** Receives each stretch of a recording as soon as it is complete. */
@@ -78,7 +72,6 @@ export class Engine {
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private micOpenedAt = 0;
-  private readonly strips: { level: GainNode; pan: StereoPannerNode }[] = [];
   private sink: TakeSink = () => {};
   private suppliedBlocks = 0;
   private capturing = false;
@@ -125,18 +118,14 @@ export class Engine {
       }
       const node = new AudioWorkletNode(ctx, 'tape', {
         numberOfInputs: 1,
-        numberOfOutputs: TRACKS + 1,
-        outputChannelCount: new Array<number>(TRACKS + 1).fill(1),
+        // The mix, then the click and test sounds, which never pass through the effects.
+        numberOfOutputs: 2,
+        outputChannelCount: [2, 1],
         channelCount: 1,
         channelCountMode: 'explicit',
       });
-      for (let t = 0; t < TRACKS; t++) {
-        const level = new GainNode(ctx);
-        const pan = new StereoPannerNode(ctx);
-        node.connect(level, t).connect(pan).connect(ctx.destination);
-        this.strips.push({ level, pan });
-      }
-      node.connect(ctx.destination, TRACKS);
+      node.connect(ctx.destination, 0);
+      node.connect(ctx.destination, 1);
       node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
       this.ctx = ctx;
       this.node = node;
@@ -248,9 +237,9 @@ export class Engine {
     this.post({ type: 'play', from, record: { delay, track, ...options } });
   }
 
-  /** Records without interrupting playback. `near` is about where the playhead is now. */
+  /** Records without interrupting playback. `near` is about where the recording will begin. */
   punchIn(near: number, delay: number, track: number, sink: TakeSink, options: RecordOptions): void {
-    this.expectTake(options.at ?? near - delay, sink);
+    this.expectTake(options.at ?? near, sink);
     this.post({ type: 'punchIn', delay, track, ...options });
   }
 
@@ -327,14 +316,12 @@ export class Engine {
     this.post({ type: 'offset', track, samples });
   }
 
-  setMix(mix: TrackMix[]): void {
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    mix.forEach((m, t) => {
-      // A short glide, because a sudden change of level clicks.
-      this.strips[t].level.gain.setTargetAtTime(m.audible ? m.level : 0, now, 0.01);
-      this.strips[t].pan.pan.setTargetAtTime(m.pan, now, 0.01);
-    });
+  setMix(strips: StripSettings[], master: MasterSettings, fresh: boolean): void {
+    this.post({ type: 'mix', strips, master, fresh });
+  }
+
+  setSpeed(speed: number): void {
+    this.post({ type: 'speed', speed });
   }
 
   play(from: number): void {

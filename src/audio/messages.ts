@@ -1,5 +1,7 @@
 import type { ClickSettings, Loop, RecordOptions } from './tape-core';
 
+import type { MasterSettings, StripSettings } from './mixer-core';
+
 export const TRACKS = 4;
 
 export type Blocks = (Float32Array | null)[];
@@ -12,6 +14,9 @@ export type ToWorklet =
   | { type: 'punchOut' }
   | { type: 'release' }
   | { type: 'loop'; loop: Loop }
+  | { type: 'speed'; speed: number }
+  /** `fresh` jumps straight there and silences old echoes, for a different song. */
+  | { type: 'mix'; strips: StripSettings[]; master: MasterSettings; fresh: boolean }
   | { type: 'stop' }
   | { type: 'takeMemory'; index: number; data: Float32Array }
   | { type: 'track'; track: number; blocks: Blocks }

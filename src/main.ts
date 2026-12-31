@@ -42,7 +42,7 @@ let asking = false;
 
 async function showSongs(): Promise<void> {
   await rec.close();
-  rec.onChange = rec.onTick = () => {};
+  rec.onChange = rec.onTick = rec.onLevels = () => {};
   rec.onNotice = (_, text) => text && message(text);
   await attempt(async () => {
     songs = await storage.list();
@@ -98,15 +98,16 @@ async function showSong(song: Song): Promise<void> {
       if (name) rec.edit((s) => (s.name = name));
     })(),
     menu: () => void (async () => {
-      const answer = await ask(song.name, '', [{ key: 'songs', label: 'All songs' }, { key: 'merge', label: 'Merge tracks' }, { key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
+      const answer = await ask(song.name, '', [{ key: 'songs', label: 'All songs' }, { key: 'master', label: 'Speed and master level' }, { key: 'effects', label: 'Shared echo and reverb' }, { key: 'merge', label: 'Merge tracks' }, { key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
       if (answer === 'songs') history.back();
-      if (answer === 'merge') view.merge();
+      if (answer === 'master' || answer === 'effects' || answer === 'merge') view.mixer(answer);
       if (answer === 'colour') colourSheet(rec, () => { paint(); view.update(); });
       if (answer === 'settings') await settingsSheet(rec, () => { paint(); view.update(); });
     })(),
   });
   rec.onChange = view.update;
   rec.onTick = view.tick;
+  rec.onLevels = view.levels;
   rec.onNotice = view.notice;
   rec.askToMeasure = (why) => measureSheet(rec, why);
   app.replaceChildren(view.el);

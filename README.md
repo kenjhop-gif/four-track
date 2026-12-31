@@ -1,7 +1,7 @@
 # Four-Track
 
-A personal four-track recorder for the browser. This is stage 3: four tracks, songs, automatic
-saving, undo, crash recovery, loop, punch-in, metronome, merge, colours and offline use.
+A personal four-track recorder for the browser. This is stage 4: four tracks, songs, automatic
+saving, undo, crash recovery, loop, punch-in, metronome, merge, effects, tape speed, colours and offline use.
 
     npm install
     npm run dev        # try it on this computer
@@ -13,6 +13,7 @@ Set `CHROME_PATH` to use an installed Chrome for the last one, and `LIVE_URL` to
 The microphone only works over https or on localhost. Recordings stay on the device.
 
 - `src/audio/` is the sound. `tape-core.ts` is the tape: playhead, tracks, delay correction and click.
+  `mixer-core.ts` is tone, compression, distortion, echo, reverb and the limiter, live and for merging.
   `calibration.ts` finds the round-trip delay.
 - `src/storage/` keeps songs in the browser's private file storage, through a worker.
 - `src/recorder.ts` is what the recorder does. `src/ui/` is how it looks.
