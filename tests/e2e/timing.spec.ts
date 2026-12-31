@@ -38,7 +38,7 @@ function watchErrors(page: Page): string[] {
 test('measures the delay, then lines up a recording with the click', async ({ page }) => {
   const errors = watchErrors(page);
   await loopback(page, 0.15);
-  await page.goto('/');
+  await page.goto('./');
   await expect(page.locator('#rec-short')).toBeDisabled();
 
   await page.click('#calibrate');
@@ -69,7 +69,7 @@ test('measures the delay, then lines up a recording with the click', async ({ pa
 
 test('results survive closing the page, and stopping early is handled', async ({ page }) => {
   await loopback(page, 0.05);
-  await page.goto('/');
+  await page.goto('./');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 15_000 });
   await page.reload();
@@ -86,7 +86,7 @@ test('results survive closing the page, and stopping early is handled', async ({
 
 test('opens a real microphone stream and refuses a calibration it cannot hear', async ({ page }) => {
   const errors = watchErrors(page);
-  await page.goto('/');
+  await page.goto('./');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Try again', { timeout: 15_000 });
   await expect(page.locator('#cal-result')).toBeVisible();
@@ -97,7 +97,7 @@ test('explains a refused microphone', async ({ page }) => {
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('no', 'NotAllowedError'));
   });
-  await page.goto('/');
+  await page.goto('./');
   await page.click('#calibrate');
   await expect(page.locator('#notices')).toContainText('allow the microphone');
   await expect(page.locator('#calibrate')).toBeEnabled();
@@ -105,7 +105,7 @@ test('explains a refused microphone', async ({ page }) => {
 
 test('a three-minute recording does not drift', async ({ page }) => {
   await loopback(page, 0.15);
-  await page.goto('/');
+  await page.goto('./');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 15_000 });
   await page.click('#rec-long');
