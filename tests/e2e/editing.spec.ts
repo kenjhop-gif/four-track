@@ -260,6 +260,9 @@ test('skips, bookmarks, knobs and faders', async ({ page }) => {
 test('the whole mixer fits any laptop window without scrolling', async ({ page }) => {
   await newSong(page);
   await putTracks(page, [{ seconds: 20, freq: 200, level: 0.3 }]);
+  // The longest labels the tool row has to hold.
+  await button(page, 'Loop').click();
+  await button(page, 'Click').click();
   for (const [width, height] of [[1366, 625], [1280, 577], [1280, 500], [1536, 730], [1920, 950], [1024, 560], [760, 600], [900, 420], [412, 860], [360, 700]]) {
     await page.setViewportSize({ width, height });
     const m = await page.evaluate(() => {
@@ -268,10 +271,13 @@ test('the whole mixer fits any laptop window without scrolling', async ({ page }
       return {
         hidden: stage.scrollHeight - stage.clientHeight + document.documentElement.scrollHeight - innerHeight,
         outside: all.filter((r) => r.bottom > innerHeight + 0.5 || r.right > innerWidth + 0.5 || r.top < 0).length,
+        clipped: [...document.querySelectorAll('.tools button')].filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => `${b.textContent} ${b.scrollWidth} ${b.clientWidth}`),
+        wide: document.querySelector('.recorder')!.getBoundingClientRect().width > 720,
         fader: document.querySelector('.fader')!.getBoundingClientRect().height,
       };
     });
-    expect(m, `${width} by ${height}`).toMatchObject({ hidden: 0, outside: 0 });
+    expect(m, `${width} by ${height}`).toMatchObject({ hidden: 0, outside: 0, clipped: [], wide: false });
+    if (width === 1366) await page.screenshot({ path: 'test-results/edit-laptop.png' });
     expect(m.fader, `${width} by ${height}`).toBeGreaterThan(100);
   }
 });

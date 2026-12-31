@@ -234,11 +234,11 @@ input[type='color'] { width: 64px; height: 48px; padding: 0; border: 1.5px solid
  * faders get the height that saves.
  */
 @media (min-width: 700px) {
-  #app:has(.recorder) { max-width: 80rem; }
-  .recorder { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr) auto auto auto; }
+  #app:has(.recorder) { max-width: 44rem; }
+  .recorder { grid-template-columns: 21.5rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto auto; }
   .recorder > * { grid-column: 1 / -1; }
   .recorder .top { padding-block: 0.25rem 0; }
-  .tracks { min-height: 0; gap: 12px; padding: 0 0.5rem; }
+  .tracks { min-height: 0; gap: 8px; padding: 0 0.5rem; }
   .track {
     grid-template-columns: 1fr 1fr 1fr;
     grid-template-rows: auto minmax(0, 1fr) auto;
@@ -254,6 +254,7 @@ input[type='color'] { width: 64px; height: 48px; padding: 0; border: 1.5px solid
   .mute-solo { display: contents; }
   .recorder > .tools { grid-column: 1; align-items: center; padding-block: 0.4rem 0.6rem; }
   .recorder > .transport { grid-column: 2; }
+  .tool .icon { display: none; }
   .key { min-height: 60px; }
   .knobs { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
 }
