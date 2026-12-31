@@ -9,6 +9,8 @@ export interface SavedDelay {
   rough?: boolean;
   /** Which opening of the microphone it was measured on. Reopening can change the delay by over 10 ms. */
   opening?: number;
+  /** Dropouts counted so far when it was measured. Each later one may shift the delay. */
+  dropouts?: number | null;
 }
 
 interface Saved {

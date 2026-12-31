@@ -34,6 +34,12 @@ export interface Status {
 /** An error whose message is written for the user. */
 export class UserError extends Error {}
 
+/**
+ * Larger than the smallest the phone offers (5 ms). The app never plays the microphone back live,
+ * so a longer delay costs nothing once it is measured, and the phone is less likely to miss a deadline.
+ */
+const OUTPUT_BUFFER_SECONDS = 0.04;
+
 const FINISH_TIMEOUT_MS = 3000;
 /**
  * On the first phone tested, the delay jumped by 40 ms about 2 seconds after the sound started,
@@ -42,8 +48,8 @@ const FINISH_TIMEOUT_MS = 3000;
 const SETTLE_MS = 3500;
 
 type PlaybackCounters = {
-  playbackStats?: { underrunEvents?: number };
-  playoutStats?: { fallbackFramesEvents?: number };
+  playbackStats?: { underrunEvents?: number; underrunDuration?: number };
+  playoutStats?: { fallbackFramesEvents?: number; fallbackFramesDuration?: number };
 };
 
 export class Engine {
@@ -93,7 +99,7 @@ export class Engine {
   /** Must be called from a tap, because browsers block sound until then. */
   async start(): Promise<void> {
     if (!this.ctx) {
-      const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+      const ctx = new AudioContext({ sampleRate: 48000, latencyHint: OUTPUT_BUFFER_SECONDS });
       try {
         await ctx.audioWorklet.addModule(workletUrl);
       } catch (e) {
@@ -252,7 +258,13 @@ export class Engine {
     this.post({ type: 'stop' });
   }
 
-  private dropouts(): number | null {
+  /** The browser's own total of missing sound. Logged to see whether it equals the shift in delay. */
+  missingSound(): number | null {
+    const c = this.ctx as (AudioContext & PlaybackCounters) | null;
+    return c?.playbackStats?.underrunDuration ?? c?.playoutStats?.fallbackFramesDuration ?? null;
+  }
+
+  dropouts(): number | null {
     const c = this.ctx as (AudioContext & PlaybackCounters) | null;
     return c?.playbackStats?.underrunEvents ?? c?.playoutStats?.fallbackFramesEvents ?? null;
   }
@@ -271,7 +283,8 @@ export class Engine {
     const size = this.sampleRate * BLOCK_SECONDS;
     const wanted = Math.min(MAX_SECONDS / BLOCK_SECONDS, Math.floor(Math.max(0, position) / size) + 2);
     while (this.suppliedBlocks < wanted) {
-      const data = new Float32Array(size);
+      // Writing to it here makes the phone set the memory aside now, not later on the audio thread.
+      const data = new Float32Array(size).fill(0);
       this.post({ type: 'takeBlock', index: this.suppliedBlocks++, data }, [data.buffer]);
     }
   }

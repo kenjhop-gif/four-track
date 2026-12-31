@@ -86,7 +86,6 @@ test('results survive closing the page, and stopping early is handled', async ({
   await expect(status(page)).toHaveText(/Ready|Recording finished/);
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
-  await expect(page.locator('[data-check=reopen] .state')).not.toHaveText('To do');
   await page.click('#rec-long');
   await expect(status(page)).toHaveText('Recording', { timeout: 10_000 });
   await page.waitForTimeout(6000);

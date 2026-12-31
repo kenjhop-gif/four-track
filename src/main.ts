@@ -104,6 +104,7 @@ async function prepare(): Promise<void> {
   notice('clip', null);
   notice('devices', null);
   notice('stale', null);
+  notice('dropout', null);
   clipped = false;
   await engine.start();
   engine.setClick(CLICK);
@@ -150,9 +151,9 @@ document.addEventListener('visibilitychange', () => {
 
 // ---- calibration ----
 
-/** True if the microphone has stayed open since this delay was measured. */
+/** True if the microphone has stayed open, with no dropouts, since this delay was measured. */
 function isFresh(saved: SavedDelay): boolean {
-  return saved.session === SESSION && saved.opening === engine.opening;
+  return saved.session === SESSION && saved.opening === engine.opening && (saved.dropouts ?? 0) === (engine.dropouts() ?? 0);
 }
 
 async function calibrate(): Promise<void> {
@@ -169,13 +170,13 @@ async function calibrate(): Promise<void> {
       likeness: r.likeness, peak: Math.round(r.peak * 1000) / 1000,
     });
     if (r.ok) {
-      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, opening: engine.opening });
+      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, opening: engine.opening, dropouts: engine.dropouts() });
     }
     // Recording with a rough delay shows how the timing moves, which is what we need to find out.
     // It never replaces a good measurement, and the calibration still counts as failed.
     const before = store.delay(device);
     if (r.problem === 'uneven' && (!before || before.rough)) {
-      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, rough: true, opening: engine.opening });
+      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, rough: true, opening: engine.opening, dropouts: engine.dropouts() });
     }
     const each = $('cal-each');
     each.hidden = !r.eachMs.some((v) => v !== null);
@@ -244,7 +245,7 @@ async function record(kind: Kind): Promise<void> {
       return setMode('idle', 'Ready');
     }
     notice('stale', isFresh(saved) ? null
-      : 'The microphone has been closed since you last measured, which can move recordings by 10 ms or more. For accurate timing, stop and measure the delay again.');
+      : 'The delay may have changed since you last measured, because the microphone was closed or the phone missed some sound. For accurate timing, stop and measure the delay again.');
     wakeLock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
     const rate = engine.sampleRate;
     const seconds = kind === 'long' ? LONG_SECONDS : SHORT_SECONDS;
@@ -288,11 +289,12 @@ async function finish(why: string | null = null): Promise<void> {
         medianMs: finite(report.medianMs), worstMs: finite(report.worstMs),
         startMs: finite(report.startMs), endMs: finite(report.endMs),
         delayMs: finite(store.delay(device)!.delayMs)!, nudgeMs: store.nudge(device),
-        micKeptOpen: store.micStaysOn, dropouts: take.dropouts,
+        micKeptOpen: store.micStaysOn, dropouts: take.dropouts, missingSound: engine.missingSound(),
         freshDelay: fresh, opening: engine.opening, latency,
         shifts: findShifts(report.offsets, rate).slice(0, 60), roughDelay: store.delay(device)!.rough ?? false,
       });
     }
+    if (take.dropouts) notice('dropout', 'The phone missed some sound during that recording, which can shift the timing. Measure the delay again before the next one.');
     if (take.lostSamples) notice('error', `${take.lostSamples} samples were lost because the phone was too busy. Close other apps and try again.`);
     beat = 1;
     wave.show(take.audio, CLICK, rate);
@@ -362,7 +364,7 @@ function stopPlaying(): void {
 
 async function copyResults(): Promise<void> {
   const text = JSON.stringify({
-    version: 4,
+    version: 5,
     inputs,
     checks: judge([...store.log], device).map((c) => `${c.state}: ${c.title}. ${c.detail}`),
     device,

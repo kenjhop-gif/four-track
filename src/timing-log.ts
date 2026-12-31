@@ -1,7 +1,5 @@
 /** Results of the stage 1 phone checks, and whether each check has passed. No browser APIs. */
 
-import { MAX_SPREAD_MS } from './audio/calibration';
-
 export interface CalibrationEntry {
   kind: 'calibration';
   at: string;
@@ -41,6 +39,7 @@ export interface RecordingEntry {
   roughDelay?: boolean;
   /** The microphone stayed open since the delay was measured. */
   freshDelay?: boolean;
+  missingSound?: number | null;
   opening?: number;
   latency?: { outputMs: number | null; inputMs: number | null };
 }
@@ -59,18 +58,13 @@ export interface ToneEntry {
 export type Entry = CalibrationEntry | RecordingEntry | ToneEntry;
 
 export interface Check {
-  id: 'repeat' | 'reopen' | 'five' | 'long';
+  id: 'recordings' | 'long' | 'tone';
   title: string;
   state: 'todo' | 'pass' | 'fail';
   detail: string;
 }
 
 export const LONG_SECONDS = 180;
-/** Judged from the numbers, so results saved before the limit changed are treated the same way. */
-function worked(c: CalibrationEntry): boolean {
-  return c.ok || (c.problem === 'uneven' && c.spreadMs !== null && c.spreadMs <= MAX_SPREAD_MS);
-}
-
 const ENOUGH_CLICKS = 0.8;
 
 const ms = (v: number) => `${v.toFixed(1)} ms`;
@@ -82,38 +76,27 @@ export function heardEnough(r: Pick<RecordingEntry, 'found' | 'expected'>): bool
 /** Judges one combination of input and output, because each has its own delay. */
 export function judge(all: Entry[], device: string): Check[] {
   const entries = all.filter((e) => e.device === device);
-  const calibrations = entries.filter((e) => e.kind === 'calibration');
+  const tones = entries.filter((e) => e.kind === 'tone');
   const recordings = entries.filter((e) => e.kind === 'recording');
-  return [repeat(calibrations), reopen(calibrations), five(recordings), long(recordings)];
+  return [landing(recordings), long(recordings), tone(tones)];
 }
 
-function repeat(cals: CalibrationEntry[]): Check {
-  const base = { id: 'repeat', title: 'Five calibrations in a row agree within 2 ms' } as const;
-  const last = cals.slice(-5);
-  if (last.length < 5) return { ...base, state: 'todo', detail: `${last.length} of 5 done` };
-  const failed = last.filter((c) => !worked(c)).length;
-  if (failed) return { ...base, state: 'fail', detail: `${failed} of the last 5 did not work` };
-  const spread = range(last.map((c) => c.delayMs!));
-  return { ...base, state: spread <= 2 ? 'pass' : 'fail', detail: `They differ by ${ms(spread)}` };
+function tone(tones: ToneEntry[]): Check {
+  const base = { id: 'tone', title: 'No sound is dropped or repeated' } as const;
+  const last = tones.at(-1);
+  if (!last) return { ...base, state: 'todo', detail: 'Not done yet' };
+  if (!last.heard) return { ...base, state: 'fail', detail: 'The tone was not heard clearly' };
+  return last.skips.length
+    ? { ...base, state: 'fail', detail: `${last.skips.length} skips in ten seconds` }
+    : { ...base, state: 'pass', detail: 'No skips in ten seconds' };
 }
 
-function reopen(cals: CalibrationEntry[]): Check {
-  const base = { id: 'reopen', title: 'Closing and reopening changes it by less than 5 ms' } as const;
-  const good = cals.filter(worked);
-  const session = good.at(-1)?.session;
-  const first = good.find((c) => c.session === session);
-  const before = good.filter((c) => c.session !== session).at(-1);
-  if (!first || !before) return { ...base, state: 'todo', detail: 'Close Chrome fully, reopen, calibrate again' };
-  const change = Math.abs(first.delayMs! - before.delayMs!);
-  return { ...base, state: change < 5 ? 'pass' : 'fail', detail: change < 5 ? `It changed by ${ms(change)}` : `It changed by ${ms(change)}, so measure each time you open the app` };
-}
-
-function five(recs: RecordingEntry[]): Check {
-  const base = { id: 'five', title: 'Five recordings each land within 10 ms' } as const;
-  const last = recs.filter((r) => r.seconds < 60).slice(-5);
-  if (last.length < 5) return { ...base, state: 'todo', detail: `${last.length} of 5 done` };
+function landing(recs: RecordingEntry[]): Check {
+  const base = { id: 'recordings', title: 'Three recordings each land within 10 ms' } as const;
+  const last = recs.filter((r) => r.seconds < 60).slice(-3);
+  if (last.length < 3) return { ...base, state: 'todo', detail: `${last.length} of 3 done` };
   const unclear = last.filter((r) => !heardEnough(r)).length;
-  if (unclear) return { ...base, state: 'fail', detail: `The click was not heard clearly in ${unclear} of the last 5` };
+  if (unclear) return { ...base, state: 'fail', detail: `The click was not heard clearly in ${unclear} of the last 3` };
   const worst = Math.max(...last.map((r) => Math.abs(r.worstMs!)));
   return { ...base, state: worst <= 10 ? 'pass' : 'fail', detail: `The furthest click was ${ms(worst)} out` };
 }
@@ -131,8 +114,4 @@ function long(recs: RecordingEntry[]): Check {
     state: Math.abs(last.endMs) <= 10 ? 'pass' : 'fail',
     detail: `${ms(Math.abs(last.endMs))} out at the end, having moved ${ms(Math.abs(drift))}`,
   };
-}
-
-function range(values: number[]): number {
-  return Math.max(...values) - Math.min(...values);
 }
