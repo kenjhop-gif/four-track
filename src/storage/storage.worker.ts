@@ -1,13 +1,20 @@
 import type { Reply, Request, StorageApi } from './protocol';
-import { renderMono } from '../audio/render';
-import { filesInUse, mergeTake, newSong, parseSong, peaksOf, RATE } from './songs';
+import { renderMix, renderMono } from '../audio/render';
+import type { RenderPart } from '../audio/render';
+import { MAX_SECONDS } from '../audio/tape-core';
+import { encode24, findFloatAudio, wavHeader } from '../audio/wav';
+import { importSettings, safeName, songForExport, trackFile, unusedName } from './bundle';
+import { filesInUse, mergeTake, newSong, parseSong, peaksOf, RATE, stripOf } from './songs';
 import type { PendingTake, Song } from './songs';
+import { crc32, headerSize, readZip, zipEnd, zipHeader } from './zip';
+import type { ZipEntry } from './zip';
 
 /**
  * Layout, inside the browser's private storage:
  *   songs/<song id>/song.json      settings, and which file each track uses
  *   songs/<song id>/<name>.f32     audio, 32-bit mono. Never changed once written.
  *   take/take.json, take/take.f32  the recording in progress
+ *   export/<file>                  made for saving or sharing, and cleared at the next start
  *
  * Audio is written first and song.json last, so a crash at any point leaves a usable song.
  */
@@ -72,7 +79,185 @@ function closeTake(): void {
   takeFile = null;
 }
 
+// ---- export ----
+
+/** How much audio is read, written or checked at a time. */
+const PIECE = RATE * 10;
+let running = 0;
+let stop = false;
+
+function progress(done: number): void {
+  if (stop) throw new DOMException('Cancelled', 'AbortError');
+  self.postMessage({ id: running, progress: done } satisfies Reply);
+}
+
+const refuse = (message: string) => Object.assign(new Error(message), { name: 'UserError' });
+
+const exportDir = async () => (await root).getDirectoryHandle('export', { create: true });
+let made: string[] = [];
+let madeBefore: string[] = [];
+
+/** Clears out old exports, except the last one, which the browser may still be copying. */
+async function beginExport(): Promise<void> {
+  const dir = await exportDir();
+  for (const name of madeBefore) await dir.removeEntry(name).catch(() => {});
+  madeBefore = made;
+  made = [];
+}
+
+/** Writes a file piece by piece, then names it for the person who gets it. */
+async function makeFile(name: string, type: string, fill: (put: (data: Uint8Array<ArrayBuffer>, at?: number) => void, size: () => number) => Promise<void>): Promise<File> {
+  const id = crypto.randomUUID();
+  const handle = await (await exportDir()).getFileHandle(id, { create: true });
+  made.push(id);
+  const out = await handle.createSyncAccessHandle();
+  let end = 0;
+  try {
+    await fill((data, at = end) => {
+      if (out.write(data, { at }) !== data.byteLength) throw new DOMException('Storage is full', 'QuotaExceededError');
+      end = Math.max(end, at + data.byteLength);
+    }, () => end);
+    out.flush();
+  } finally {
+    out.close();
+  }
+  return new File([await handle.getFile()], name, { type });
+}
+
+const shiftOf = (song: Song, i: number) => Math.round((song.tracks[i].nudgeMs / 1000) * RATE);
+
+async function source(song: Song, i: number): Promise<RenderPart> {
+  const file = await (await (await songDir(song.id)).getFileHandle(song.tracks[i].file!)).getFile();
+  return {
+    length: Math.floor(file.size / BYTES), strip: stripOf(song, i), shift: shiftOf(song, i),
+    read: async (from, to) => new Float32Array(await file.slice(from * BYTES, to * BYTES).arrayBuffer()),
+  };
+}
+
+const filled = (song: Song) => song.tracks.flatMap((t, i) => (t.file ? [i] : []));
+
 const api: Async<StorageApi> = {
+  async exportMix(song) {
+    await beginExport();
+    const parts = await Promise.all(filled(song).map((i) => source(song, i)));
+    return [await makeFile(`${safeName(song.name)} mix.wav`, 'audio/wav', async (put) => {
+      put(wavHeader(RATE, 2, 0, 'pcm24'));
+      const frames = await renderMix(RATE, parts, song.master, song.speed, (l, r) => put(encode24([l, r])), progress);
+      put(wavHeader(RATE, 2, frames, 'pcm24'), 0);
+    })];
+  },
+
+  async exportTracks(song) {
+    await beginExport();
+    const tracks = filled(song);
+    const sources = await Promise.all(tracks.map((i) => source(song, i)));
+    const pieces = sources.reduce((n, s) => n + Math.ceil(s.length / PIECE), 0) * 2;
+    let done = 0;
+    let peak = 0;
+    for (const s of sources) {
+      for (let at = 0; at < s.length; at += PIECE) {
+        for (const v of await s.read(at, Math.min(s.length, at + PIECE))) if (Math.abs(v) > peak) peak = Math.abs(v);
+        progress(++done / pieces);
+      }
+    }
+    // A merged track can be louder than a 24-bit file can hold. Turning all of them down keeps the balance.
+    const gain = peak > 1 ? 0.99 / peak : 1;
+    const files: File[] = [];
+    for (const [n, s] of sources.entries()) {
+      const i = tracks[n];
+      files.push(await makeFile(`${safeName(song.name)} - ${song.tracks[i].name === `Track ${i + 1}` ? '' : `${i + 1} `}${safeName(song.tracks[i].name)}.wav`, 'audio/wav', async (put) => {
+        const length = Math.max(0, s.length + s.shift);
+        put(wavHeader(RATE, 1, length, 'pcm24'));
+        if (s.shift > 0) put(encode24([new Float32Array(s.shift)]));
+        for (let at = Math.max(0, -s.shift); at < s.length; at += PIECE) {
+          put(encode24([await s.read(at, Math.min(s.length, at + PIECE))], gain));
+          progress(Math.min(1, ++done / pieces));
+        }
+        if (length & 1) put(new Uint8Array(1));
+      }));
+    }
+    return { files, quieter: gain < 1 };
+  },
+
+  async exportSong(song) {
+    await beginExport();
+    const tracks = filled(song);
+    return [await makeFile(`${safeName(song.name)} song file.zip`, 'application/zip', async (put, size) => {
+      const entries: ZipEntry[] = [];
+      const add = async (name: string, contents: (put: (data: Uint8Array<ArrayBuffer>) => void) => Promise<void> | void) => {
+        const e: ZipEntry = { name, size: 0, crc: 0, at: size() };
+        entries.push(e);
+        put(new Uint8Array(headerSize(name)));
+        await contents((data) => {
+          put(data);
+          e.crc = crc32(data, e.crc);
+          e.size += data.byteLength;
+        });
+        put(zipHeader(e), e.at);
+      };
+      await add('song.json', (put) => put(new TextEncoder().encode(songForExport(song))));
+      for (const [n, i] of tracks.entries()) {
+        const s = await source(song, i);
+        // Kept at full 32-bit quality, so nothing is lost by moving a song back and forth.
+        await add(trackFile(i), async (put) => {
+          put(wavHeader(RATE, 1, s.length, 'float32'));
+          for (let at = 0; at < s.length; at += PIECE) {
+            put(new Uint8Array((await s.read(at, Math.min(s.length, at + PIECE))).buffer as ArrayBuffer));
+            progress((n + Math.min(1, (at + PIECE) / s.length)) / tracks.length);
+          }
+        });
+      }
+      put(zipEnd(entries, size()));
+    })];
+  },
+
+  async importSong(file) {
+    const zip = await readZip(file);
+    const about = zip?.get('song.json');
+    if (!zip || !about || about.data.size > 1e6) throw refuse('That is not a song file from this app, or it is damaged. Choose a file whose name ends in "song file.zip".');
+    const damaged = () => refuse('That song file is damaged, so it was not added. Export the song again and try the new file.');
+    const text = new Uint8Array(await about.data.arrayBuffer());
+    if (crc32(text) !== about.crc) throw damaged();
+    const song = importSettings(new TextDecoder().decode(text));
+    if (!song) throw refuse('That song file was made by a different version, or its settings are damaged, so it was not added.');
+    song.name = unusedName(song.name, (await api.list()).map((s) => s.name));
+    const dir = await songDir(song.id, true);
+    try {
+      for (const [i, t] of song.tracks.entries()) {
+        if (!t.file) continue;
+        const entry = zip.get(t.file);
+        const { data, crc } = entry ?? { data: new Blob(), crc: 0 };
+        const read = async (from: number, to: number) => new Uint8Array(await data.slice(from, to).arrayBuffer());
+        const place = findFloatAudio(await read(0, 4096), data.size, RATE);
+        if (!entry || !place || place.to - place.from > MAX_SECONDS * RATE * BYTES) throw damaged();
+        t.file = `track${i + 1}-${crypto.randomUUID().slice(0, 8)}.f32`;
+        t.length = (place.to - place.from) / BYTES;
+        const out = await (await dir.getFileHandle(t.file, { create: true })).createSyncAccessHandle();
+        try {
+          let sum = crc32(await read(0, place.from));
+          for (let at = place.from; at < place.to; at += PIECE * BYTES) {
+            const piece = await read(at, Math.min(place.to, at + PIECE * BYTES));
+            sum = crc32(piece, sum);
+            const audio = new Float32Array(piece.buffer);
+            // One value that is not a number would silence the mixer for good.
+            for (let n = 0; n < audio.length; n++) if (!Number.isFinite(audio[n])) audio[n] = 0;
+            if (out.write(audio, { at: at - place.from }) !== audio.byteLength) throw new DOMException('Storage is full', 'QuotaExceededError');
+          }
+          if (crc32(await read(place.to, data.size), sum) !== crc) throw damaged();
+          out.flush();
+        } finally {
+          out.close();
+        }
+      }
+      song.backedUpAt = song.updatedAt;
+      await writeText(dir, 'song.json', JSON.stringify(song));
+    } catch (e) {
+      await api.remove(song.id).catch(() => {});
+      throw e;
+    }
+    return song;
+  },
+
   async list() {
     const out: Song[] = [];
     for await (const entry of (await songsDir).values()) {
@@ -102,7 +287,7 @@ const api: Async<StorageApi> = {
     const song = parseSong((await readText(from, 'song.json')) ?? '');
     if (!song) throw new Error('This song could not be read');
     const fresh = newSong(name);
-    const copy: Song = { ...song, id: fresh.id, name, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt, undo: null };
+    const copy: Song = { ...song, id: fresh.id, name, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt, undo: null, backedUpAt: null };
     const to = await songDir(copy.id, true);
     for (const file of filesInUse(copy)) await writeAudio(to, file, await readAudio(from, file));
     await writeText(to, 'song.json', JSON.stringify(copy));
@@ -205,11 +390,18 @@ function buffers(value: unknown): Transferable[] {
 }
 
 // One at a time, in the order asked, so a save can never overtake the write before it.
-let queue: Promise<unknown> = Promise.resolve();
+// Files exported last time the app was open go first.
+let queue: Promise<unknown> = root.then((r) => r.removeEntry('export', { recursive: true })).catch(() => {});
 self.onmessage = (e: MessageEvent<Request>) => {
   const { id, op, args } = e.data;
+  if (op === 'cancel') {
+    stop = true;
+    return;
+  }
+  if (op.startsWith('export')) stop = false;
   queue = queue.then(async () => {
     let reply: Reply;
+    running = id;
     try {
       const value = await (api[op] as (...a: unknown[]) => Promise<unknown>)(...args);
       reply = { id, ok: true, value };
@@ -217,6 +409,6 @@ self.onmessage = (e: MessageEvent<Request>) => {
       const e = err as Error;
       reply = { id, ok: false, name: e.name, message: e.message };
     }
-    self.postMessage(reply, { transfer: reply.ok ? buffers(reply.value) : [] });
+    self.postMessage(reply, { transfer: 'value' in reply ? buffers(reply.value) : [] });
   });
 };

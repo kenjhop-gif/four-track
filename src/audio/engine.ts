@@ -1,3 +1,4 @@
+import { DEVICE } from '../device';
 import workletUrl from './tape.worklet.ts?worker&url';
 import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './tape-core';
 import type { ClickSettings, Loop, RecordOptions } from './tape-core';
@@ -47,7 +48,7 @@ export class UserError extends Error {}
 const OUTPUT_BUFFER_SECONDS = 0.04;
 
 const FINISH_TIMEOUT_MS = 3000;
-const PAUSED = 'The phone paused the sound part way through. Keep this page open on screen and try again.';
+const PAUSED = `The ${DEVICE} paused the sound part way through. Keep this page open on screen and try again.`;
 /**
  * On the first phone tested, the delay jumped by 40 ms about 2 seconds after the sound started,
  * then held. So nothing is measured or recorded until the microphone has been open this long.

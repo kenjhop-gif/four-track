@@ -8,7 +8,9 @@ import { openStorage } from './storage/storage';
 import { applyColours } from './theme/apply';
 import { ask, askName, h } from './ui/dom';
 import { recorderView } from './ui/recorder-view';
+import { exportSheet } from './ui/export-sheet';
 import { colourSheet, helpSheet, measureSheet, settingsSheet } from './ui/sheets';
+import { shortcut } from './ui/shortcuts';
 import { songsView } from './ui/songs-view';
 
 const app = document.getElementById('app')!;
@@ -69,6 +71,14 @@ async function showSongs(): Promise<void> {
       await storage.duplicate(song.id, `${song.name} copy`);
       await showSongs();
     }),
+    exportSong: (song) => void exportSheet(song, storage).then(showSongs),
+    importSong: (file) => void attempt(async () => {
+      message('Adding the song.');
+      const song = await storage.importSong(file);
+      void navigator.storage.persist().catch(() => false);
+      await showSongs();
+      message(`${song.name} is added to your songs.`);
+    }),
     remove: (song) => void attempt(async () => {
       const answer = await ask(`Delete ${song.name}?`, 'This deletes the song and all its recordings from this device. It cannot be undone.', [
         { key: 'delete', label: 'Delete song', kind: 'danger' },
@@ -98,8 +108,13 @@ async function showSong(song: Song): Promise<void> {
       if (name) rec.edit((s) => (s.name = name));
     })(),
     menu: () => void (async () => {
-      const answer = await ask(song.name, '', [{ key: 'songs', label: 'All songs' }, { key: 'master', label: 'Speed and master level' }, { key: 'effects', label: 'Shared echo and reverb' }, { key: 'merge', label: 'Merge tracks' }, { key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
+      const answer = await ask(song.name, '', [{ key: 'songs', label: 'All songs' }, ...(songLength(song) ? [{ key: 'export', label: 'Export and back up' }] : []), { key: 'master', label: 'Speed and master level' }, { key: 'effects', label: 'Shared echo and reverb' }, { key: 'merge', label: 'Merge tracks' }, { key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
       if (answer === 'songs') history.back();
+      if (answer === 'export') {
+        await rec.stop();
+        await rec.saveNow();
+        await exportSheet(song, storage);
+      }
       if (answer === 'master' || answer === 'effects' || answer === 'merge') view.mixer(answer);
       if (answer === 'colour') colourSheet(rec, () => { paint(); view.update(); });
       if (answer === 'settings') await settingsSheet(rec, () => { paint(); view.update(); });
@@ -130,6 +145,8 @@ window.addEventListener('popstate', (e: PopStateEvent) => {
   if (song) void showSong(song);
   else void showSongs();
 });
+
+document.addEventListener('keydown', shortcut);
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;

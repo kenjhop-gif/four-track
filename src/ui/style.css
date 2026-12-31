@@ -59,10 +59,12 @@ button:disabled { opacity: 0.4; cursor: default; }
 .song-list li { display: grid; grid-template-columns: 1fr auto; align-items: center; border-bottom: 1px solid var(--line); }
 .song { display: grid; grid-template-columns: auto 1fr; gap: 0 0.9rem; align-items: center; text-align: left; border: 0; padding: 0.85rem 0; border-radius: 0; }
 .song .swatch { grid-row: 1 / 3; }
+.song-backup { grid-column: 2; color: var(--text); }
 .song-name { font-size: 1.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-info { font-weight: 400; font-size: 0.9rem; color: var(--soft); }
 .empty { align-self: center; text-align: center; padding: 1rem; }
 .foot { padding: 0.75rem 0 calc(0.5rem + env(safe-area-inset-bottom)); }
+.foot > button:not(.main) { width: 100%; margin-bottom: 0.75rem; }
 .foot .main { width: 100%; min-height: 60px; display: flex; align-items: center; justify-content: center; gap: 0.5rem; margin-bottom: 0.75rem; }
 
 /* Recorder */
@@ -72,7 +74,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 .title { max-width: 100%; min-height: 48px; padding: 0 0.5rem; font-size: 1.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state { display: block; margin-top: -0.6rem; font-size: 0.85rem; min-height: 1.15em; color: var(--soft); font-variant-numeric: tabular-nums; }
 .is-recording .state { color: var(--text); font-weight: 700; }
-.stage { min-height: 0; overflow-y: auto; }
+.stage, .side { min-height: 0; overflow-y: auto; }
+.recorder:has(.side:not([hidden])) .stage { display: none; }
 
 /* Strips */
 .tracks { height: 100%; min-height: 330px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 0 4px; }
@@ -203,6 +206,13 @@ dialog header { position: sticky; top: 0; z-index: 1; display: flex; align-items
 .sheet-body p { margin: 0; }
 .sheet-body form { display: grid; gap: 0.75rem; }
 .sheet-body h3 { margin: 0.5rem 0 -0.25rem; }
+progress { width: 100%; height: 12px; accent-color: var(--accent); }
+.export { display: grid; gap: 0.15rem; padding: 0.75rem 1rem; text-align: left; }
+.export .hint { font-weight: 400; }
+.files { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.files li, .files div { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.files li > span { overflow-wrap: anywhere; font-weight: 600; }
+.files .hint { display: block; font-weight: 400; }
 .result { font-weight: 600; }
 .result:empty, .sheet-body p:empty { display: none; }
 .field { display: grid; grid-template-columns: 5rem 1fr; align-items: center; gap: 0.5rem; }
@@ -236,7 +246,7 @@ input[type='color'] { width: 64px; height: 48px; padding: 0; border: 1.5px solid
 @media (min-width: 700px) {
   #app:has(.recorder) { max-width: 44rem; }
   .recorder { grid-template-columns: 21.5rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto auto; }
-  .recorder > * { grid-column: 1 / -1; }
+  .recorder > * { grid-column: 1 / 3; }
   .recorder .top { padding-block: 0.25rem 0; }
   .tracks { min-height: 0; gap: 8px; padding: 0 0.5rem; }
   .track {
@@ -262,4 +272,13 @@ input[type='color'] { width: 64px; height: 48px; padding: 0; border: 1.5px solid
 @media (min-width: 700px) and (max-height: 480px) {
   .tape { height: 40px; }
   .key { min-height: 48px; }
+}
+
+/* With room to spare, a panel opens beside the mixer and both can be used together. */
+@media (min-width: 1060px) {
+  #app:has(.side:not([hidden])) { max-width: 66rem; }
+  .recorder:has(.side:not([hidden])) { grid-template-columns: 21.5rem minmax(0, 1fr) 21rem; column-gap: 0; }
+  .recorder:has(.side:not([hidden])) .stage { display: block; }
+  .side .knobs { grid-template-columns: repeat(3, 1fr); }
+  .recorder > .side { grid-column: 3; grid-row: 1 / -1; margin-left: 0.75rem; border-left: 1.5px solid var(--line); }
 }

@@ -52,6 +52,8 @@ export interface Song {
   click: { on: boolean; bpm: number; beats: number; countInBars: 0 | 1 | 2; level: number };
   tracks: Track[];
   undo: Undo | null;
+  /** The value of `updatedAt` when a song file was last saved elsewhere. null if never. */
+  backedUpAt: string | null;
 }
 
 /** A recording that has not been merged into its song yet. */
@@ -96,6 +98,7 @@ export function newSong(name: string, now = new Date()): Song {
       level: 0.8,
     })),
     undo: null,
+    backedUpAt: null,
   };
 }
 

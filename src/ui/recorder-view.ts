@@ -57,6 +57,7 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     const mute = h('button', { type: 'button', textContent: 'M' });
     const solo = h('button', { type: 'button', textContent: 'S' });
     open.onclick = () => openPanel(trackPanel(rec, i, closePanel, () => mixer('effects')));
+    arm.dataset.key = String(i + 1);
     arm.onclick = () => {
       rec.armed = i;
       update();
@@ -70,19 +71,24 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
   });
   const board = h('div', { className: 'tracks' }, ...strips.map((s) => s.el));
 
-  // ---- panels, which take the place of the strips so the transport stays in reach ----
+  // ---- panels ----
 
   let panel: Panel | null = null;
   const stage = h('div', { className: 'stage' }, board);
+  // Takes the place of the strips, or sits beside them when the window is wide enough for both.
+  const side = h('aside', { className: 'side', hidden: true });
   function openPanel(p: Panel): void {
     panel = p;
-    stage.replaceChildren(p.el);
+    side.replaceChildren(p.el);
+    side.hidden = false;
+    side.scrollTop = 0;
     p.el.querySelector<HTMLElement>('header button')?.focus({ preventScroll: true });
   }
   const mixer = (page: MixerPage) => openPanel(mixerPanel(rec, page, closePanel));
   function closePanel(): void {
     panel = null;
-    stage.replaceChildren(board);
+    side.hidden = true;
+    side.replaceChildren();
     update();
   }
 
@@ -113,6 +119,8 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
   const loop = tool('loop', 'Loop', () => rec.toggleLoop());
   const click = tool('click', 'Click', () => rec.toggleClick());
   const undo = h('button', { type: 'button', className: 'square' }, icon('undo'));
+  undo.dataset.key = 'z';
+  loop.b.dataset.key = 'l';
   undo.onclick = () => void rec.undo();
   const tools = h('div', { className: 'tools' }, loop.b, loop.info, click.b, click.info, undo);
 
@@ -133,13 +141,15 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
   const forward = button('Forward 15 seconds', 'key', icon('forward'));
   forward.onclick = () => rec.seek(rec.position + SKIP);
   const record = button('Record', 'key record', h('span', { className: 'dot', attrs: { 'aria-hidden': 'true' } }));
+  record.dataset.key = 'r';
+  play.dataset.key = ' ';
   record.onclick = () => void rec.record();
   const transport = h('footer', { className: 'transport' }, start, back, play, forward, record);
 
   const notices = h('div', { className: 'notices', attrs: { role: 'alert' } });
   const el = h('div', { className: 'recorder' },
     h('header', { className: 'top' }, help, h('div', { className: 'heading' }, name, state), menu),
-    stage, notices,
+    stage, side, notices,
     h('div', { className: 'timeline' }, clock, tape, left),
     tools, transport);
 
@@ -262,9 +272,11 @@ export function recorderView(rec: Recorder, act: RecorderActions): RecorderView 
     shown = span();
     draw();
     place();
-    // Buttons in an open panel depend on whether the tape is running.
-    const now = `${mode} ${locked}`;
-    if (panel && now !== panelState) panel.refresh();
+    // Buttons in an open panel depend on whether the tape is running and what is on it. Beside the
+    // mixer, a panel must also follow changes made with the mixer's own controls.
+    const now = `${mode} ${locked} ${song.tracks.map((t) => t.file)}`;
+    const elsewhere = board.contains(document.activeElement) || tools.contains(document.activeElement);
+    if (panel && (now !== panelState || elsewhere)) panel.refresh();
     panelState = now;
   }
 

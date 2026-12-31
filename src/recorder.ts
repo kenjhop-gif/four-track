@@ -3,6 +3,7 @@ import type { Status, Take } from './audio/engine';
 import type { CalibrationResult } from './audio/calibration';
 import type { RecordOptions } from './audio/tape-core';
 import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './audio/tape-core';
+import { DEVICE } from './device';
 import { prefs } from './prefs';
 import { Store } from './store';
 import { StorageError } from './storage/storage';
@@ -460,9 +461,9 @@ export class Recorder {
       // Without a reply the sound stopped before the last moments arrived. Keep everything already saved.
       const range = take ?? (this.live && (await this.storage.pending())) ?? { start: 0, end: 0 };
       if (take?.dropouts) {
-        this.onNotice('dropout', 'The phone missed a little sound during that recording. Listen back, and if it sounds out of time, undo it and record again.');
+        this.onNotice('dropout', `The ${DEVICE} missed a little sound during that recording. Listen back, and if it sounds out of time, undo it and record again.`);
       }
-      if (take?.lostSamples) this.onNotice('error', 'The phone was too busy to keep all of that recording. Close other apps and try again.');
+      if (take?.lostSamples) this.onNotice('error', `The ${DEVICE} was too busy to keep all of that recording. Close other apps and try again.`);
       if (range.end - range.start < SHORTEST) {
         await this.storage.takeClear();
         this.takeFree = true;
@@ -543,13 +544,13 @@ export class Recorder {
       // A chosen input that is no longer plugged in should not block recording.
       if (!prefs.input) throw e;
       mic = await this.engine.openMic(null);
-      this.onNotice('input', 'The input you chose is not available, so the phone picked another. You can change it in Settings.');
+      this.onNotice('input', `The input you chose is not available, so the ${DEVICE} picked another. You can change it in Settings.`);
     }
     const found = await this.engine.describeDevices();
     this.device = found.name;
     this.inputs = found.inputs;
     this.onNotice('processing', mic.processing.length
-      ? `The phone kept ${mic.processing.join(' and ')} on, although the app asked for it to be off. This can damage music. Try another input in Settings.`
+      ? `The ${DEVICE} kept ${mic.processing.join(' and ')} on, although the app asked for it to be off. This can damage music. Try another input in Settings.`
       : null);
     this.onNotice('bluetooth', /bluetooth|airpods|buds|hands-free/i.test(this.device)
       ? 'This looks like a Bluetooth device. Its delay keeps changing, so parts will not line up. Use wired headphones.'
@@ -630,8 +631,9 @@ export class Recorder {
 
 export function explain(e: unknown): string {
   if (e instanceof UserError) return e.message;
+  if (e instanceof StorageError && e.kind === 'UserError') return e.message;
   if (e instanceof StorageError && e.full) {
-    return 'The phone has run out of space. Everything saved so far is safe. Delete a song or free some space, then try again.';
+    return `The ${DEVICE} has run out of space. Everything saved so far is safe. Delete a song or free some space, then try again.`;
   }
   return `Something went wrong. Close the app, reopen it and try again. (${e instanceof Error ? e.message : String(e)})`;
 }

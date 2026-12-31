@@ -24,9 +24,17 @@ export interface StorageApi {
   takeClear(): void;
   /** Mixes tracks, with their effects, into one new file. Nothing else changes. */
   mix(id: string, to: number, parts: MixPart[], master: MasterSettings, limit: number): { file: string; length: number };
+  /** Each makes files ready to save or share. They last until the next export or the next start. */
+  exportMix(song: Song): File[];
+  /** `quieter` is set if the tracks had to be turned down, all by the same amount, to fit. */
+  exportTracks(song: Song): { files: File[]; quieter: boolean };
+  exportSong(song: Song): File[];
+  /** Adds the song in a song file as a new song. */
+  importSong(file: File): Song;
   /** A take left behind when the app closed, with how much of it was saved. */
   pending(): (PendingTake & { end: number }) | null;
 }
 
-export type Request = { id: number; op: keyof StorageApi; args: unknown[] };
-export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; name: string; message: string };
+/** `cancel` stops an export that is running. */
+export type Request = { id: number; op: keyof StorageApi | 'cancel'; args: unknown[] };
+export type Reply = { id: number; progress: number } | { id: number; ok: true; value: unknown } | { id: number; ok: false; name: string; message: string };

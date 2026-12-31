@@ -7,7 +7,9 @@ export interface SongsActions {
   create(): void;
   rename(song: Song): void;
   duplicate(song: Song): void;
+  exportSong(song: Song): void;
   remove(song: Song): void;
+  importSong(file: File): void;
   settings(): void;
 }
 
@@ -19,7 +21,10 @@ export function songsView(songs: Song[], fallback: string, act: SongsActions): H
     swatch.style.background = song.background ?? fallback;
     const open = h('button', { type: 'button', className: 'song' }, swatch,
       h('span', { className: 'song-name', textContent: song.name }),
-      h('span', { className: 'song-info', textContent: `${formatTime(songLength(song))}, changed ${when.format(new Date(song.updatedAt))}` }));
+      h('span', { className: 'song-info', textContent: `${formatTime(songLength(song))}, changed ${when.format(new Date(song.updatedAt))}` }),
+      ...(songLength(song) && song.backedUpAt !== song.updatedAt
+        ? [h('span', { className: 'song-info song-backup', textContent: song.backedUpAt ? 'Changed since its last backup' : 'Not backed up yet' })]
+        : []));
     open.onclick = () => act.open(song);
     const more = h('button', { type: 'button', className: 'square quiet', attrs: { 'aria-label': `More for ${song.name}` } }, icon('more'));
     more.onclick = () => {
@@ -34,6 +39,7 @@ export function songsView(songs: Song[], fallback: string, act: SongsActions): H
       const s = sheet(song.name,
         option('Rename', () => act.rename(song)),
         option('Duplicate', () => act.duplicate(song)),
+        ...(songLength(song) ? [option('Export and back up', () => act.exportSong(song))] : []),
         option('Delete', () => act.remove(song), 'danger'));
     };
     return h('li', {}, open, more);
@@ -41,6 +47,13 @@ export function songsView(songs: Song[], fallback: string, act: SongsActions): H
 
   const create = h('button', { type: 'button', className: 'main' }, icon('plus'), 'New song');
   create.onclick = () => act.create();
+  const file = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true });
+  file.onchange = () => {
+    if (file.files?.[0]) act.importSong(file.files[0]);
+    file.value = '';
+  };
+  const bring = h('button', { type: 'button', textContent: 'Import song' });
+  bring.onclick = () => file.click();
   const settings = h('button', { type: 'button', className: 'quiet', textContent: 'Settings' });
   settings.onclick = () => act.settings();
 
@@ -49,6 +62,6 @@ export function songsView(songs: Song[], fallback: string, act: SongsActions): H
     rows.length
       ? h('ul', { className: 'song-list' }, ...rows)
       : h('p', { className: 'empty', textContent: 'No songs yet. Start one and record your first part.' }),
-    h('div', { className: 'foot' }, create,
-      h('p', { className: 'hint', textContent: "Songs are kept only on this device. Clearing Chrome's site data deletes them." })));
+    h('div', { className: 'foot' }, create, bring, file,
+      h('p', { className: 'hint', textContent: "Songs are kept only on this device. Clearing Chrome's site data deletes them, so back up the ones you want to keep." })));
 }

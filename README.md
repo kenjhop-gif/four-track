@@ -1,7 +1,8 @@
 # Four-Track
 
-A personal four-track recorder for the browser. This is stage 4: four tracks, songs, automatic
-saving, undo, crash recovery, loop, punch-in, metronome, merge, effects, tape speed, colours and offline use.
+A personal four-track recorder for the browser. This is stage 5: four tracks, songs, automatic
+saving, undo, crash recovery, loop, punch-in, metronome, merge, effects, tape speed, WAV export,
+song files, colours and offline use.
 
     npm install
     npm run dev        # try it on this computer
@@ -16,6 +17,7 @@ The microphone only works over https or on localhost. Recordings stay on the dev
   `mixer-core.ts` is tone, compression, distortion, echo, reverb and the limiter, live and for merging.
   `calibration.ts` finds the round-trip delay.
 - `src/storage/` keeps songs in the browser's private file storage, through a worker.
+  `bundle.ts` and `zip.ts` read and write song files. Everything in an imported file is checked first.
 - `src/recorder.ts` is what the recorder does. `src/ui/` is how it looks.
 - `src/theme/` works out readable colours for any background.
 - `timing.html` is the stage 1 timing test, linked from Settings.

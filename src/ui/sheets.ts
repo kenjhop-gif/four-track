@@ -1,4 +1,5 @@
 import type { CalibrationResult } from '../audio/calibration';
+import { DEVICE } from '../device';
 import { prefs } from '../prefs';
 import { explain } from '../recorder';
 import type { Recorder } from '../recorder';
@@ -378,7 +379,7 @@ function describe(r: CalibrationResult): string {
 /** Resolves true once recording can go ahead, either measured or by choice. */
 export async function measureSheet(rec: Recorder, why: 'never' | 'changed' | 'asked'): Promise<boolean> {
   const intro = {
-    never: 'Sound takes a moment to leave the phone and come back, so the app needs to measure that before you record along to another track.',
+    never: `Sound takes a moment to leave the ${DEVICE} and come back, so the app needs to measure that before you record along to another track.`,
     changed: 'The delay can change each time the microphone is switched on, so measure it again before recording along to another track.',
     asked: 'This lines up new recordings with what you hear.',
   }[why];
@@ -387,7 +388,7 @@ export async function measureSheet(rec: Recorder, why: 'never' | 'changed' | 'as
   const result = h('p', { className: 'result', attrs: { role: 'status' } });
   const s = sheet('Line up your recordings',
     h('p', { textContent: intro }),
-    h('p', { textContent: 'Plug in the headphones you will use, set the volume to about half, and hold one earpiece against the phone\'s microphone. It takes about 15 seconds.' }),
+    h('p', { textContent: `Plug in the headphones you will use, set the volume to about half, and hold one earpiece against the ${DEVICE}'s microphone. It takes about 15 seconds.` }),
     result, go, ...(why === 'changed' ? [skip] : []));
   go.onclick = async () => {
     go.disabled = skip.disabled = true;
@@ -412,7 +413,7 @@ export async function settingsSheet(rec: Recorder, changed: () => void): Promise
   const colour = h('button', { type: 'button', textContent: 'Colours' });
   colour.onclick = () => colourSheet(rec, changed);
 
-  const input = h('select', {}, new Option("Phone's choice", ''));
+  const input = h('select', {}, new Option(`${DEVICE === 'phone' ? 'Phone' : 'Computer'}'s choice`, ''));
   const devices = rec.inputs.length ? rec.inputs : (await rec.engine.devices()).inputs;
   for (const d of devices) if (d.deviceId && d.deviceId !== 'default') input.add(new Option(d.label || 'Unnamed input', d.deviceId));
   input.value = prefs.input;
@@ -428,14 +429,14 @@ export async function settingsSheet(rec: Recorder, changed: () => void): Promise
   const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
   space.textContent = `Using ${size(usage)} of the ${size(quota)} Chrome allows. ${kept
     ? 'Chrome has agreed not to clear it to save space.'
-    : 'Chrome may clear it if the phone runs very low on space. Installing the app to the home screen makes that less likely.'}`;
+    : `Chrome may clear it if the ${DEVICE} runs very low on space. Installing the app makes that less likely.`}`;
 
   sheet('Settings', colour,
     h('label', { className: 'field' }, h('span', { textContent: 'Input' }), input),
     h('p', { className: 'hint', textContent: 'Other inputs appear after you first allow the microphone.' }),
     measure,
     h('h3', { textContent: 'Storage' }), space,
-    h('p', { className: 'hint', textContent: "Clearing Chrome's site data deletes your songs. Exporting copies arrives in a later version." }),
+    h('p', { className: 'hint', textContent: "Clearing Chrome's site data deletes your songs. To keep a copy elsewhere, open a song's menu, choose Export and back up, and save the whole song." }),
     h('p', { className: 'hint' }, h('a', { href: './timing.html', textContent: 'Open the timing test' })));
 }
 
@@ -462,5 +463,11 @@ export function helpSheet(): void {
       row(icon('loop'), 'Repeats a section. Recording then captures one pass of it.'),
       row(icon('click'), 'Plays a metronome, with a count-in before recording. Tap the tempo to change it.'),
       row(icon('undo'), 'Reverses the last recording, clear or merge.')),
+    ...(matchMedia('(any-hover: hover) and (any-pointer: fine)').matches ? [h('h3', { textContent: 'Keyboard' }), list(
+      row('Space', 'Plays and stops.'),
+      row('R', 'Records.'),
+      row('L', 'Turns the loop on or off.'),
+      row('1 to 4', 'Chooses the track to record on.'),
+      row('Ctrl Z', 'Undo. On a Mac, use Command Z.'))] : []),
     h('p', { className: 'hint', textContent: 'Use wired headphones when you record along to other tracks. Bluetooth delays the sound too much.' }));
 }

@@ -13,11 +13,15 @@ export class StorageError extends Error {
 }
 
 /** Calls the storage worker as if it were local. Audio passed to takeWrite() is moved, not copied. */
-export function openStorage(): Client {
+export function openStorage(): Storage {
   const worker = new StorageWorker();
   const waiting = new Map<number, { resolve: (v: never) => void; reject: (e: Error) => void }>();
   let last = 0;
   worker.onmessage = (e: MessageEvent<Reply>) => {
+    if ('progress' in e.data) {
+      extra.onProgress(e.data.progress);
+      return;
+    }
     const w = waiting.get(e.data.id);
     waiting.delete(e.data.id);
     if (e.data.ok) w?.resolve(e.data.value as never);
@@ -34,7 +38,13 @@ export function openStorage(): Client {
       const request: Request = { id, op, args };
       worker.postMessage(request, op === 'takeWrite' ? [(args[1] as Float32Array).buffer] : []);
     });
-  return new Proxy({} as Client, { get: (_, op) => (...args: unknown[]) => call(op as keyof StorageApi, args) });
+  const extra: Extra = { onProgress: () => {}, cancelExport: () => worker.postMessage({ id: 0, op: 'cancel', args: [] } satisfies Request) };
+  return new Proxy(extra as Storage, { get: (_, op) => (op in extra ? extra[op as keyof Extra] : (...args: unknown[]) => call(op as keyof StorageApi, args)) });
 }
 
-export type Storage = Client;
+interface Extra {
+  /** How far an export has got, from 0 to 1. */
+  onProgress: (done: number) => void;
+  cancelExport(): void;
+}
+export type Storage = Client & Extra;
