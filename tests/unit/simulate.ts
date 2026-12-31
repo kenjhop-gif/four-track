@@ -12,7 +12,7 @@ export class Loopback {
   constructor(readonly delay: number, readonly level = 1, readonly noise = 0) {
     if (delay < QUANTUM) throw new Error('simulated delay must be at least one audio block');
     this.tape = new TapeCore(RATE);
-    for (let i = 0; i < 36; i++) this.tape.setTakeBlock(i, new Float32Array(this.tape.blockSize));
+    for (let i = 0; i < 180; i++) this.tape.setTakeBlock(i, new Float32Array(this.tape.takeBlockSize));
   }
 
   run(frames: number): void {
@@ -33,7 +33,7 @@ export class Loopback {
 
   take(length: number): Float32Array {
     const out = new Float32Array(length);
-    for (let i = 0; i < length; i++) out[i] = this.tape.getTakeBlock(Math.floor(i / this.tape.blockSize))![i % this.tape.blockSize];
+    for (let i = 0; i < length; i++) out[i] = this.tape.getTakeBlock(Math.floor(i / this.tape.takeBlockSize))![i % this.tape.takeBlockSize];
     return out;
   }
 }

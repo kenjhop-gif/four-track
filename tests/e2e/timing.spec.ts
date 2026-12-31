@@ -1,31 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-
-/** Routes the app's output back into its microphone after `seconds`, standing in for an earpiece held to the phone. */
-async function loopback(page: Page, seconds: number, jumpAt = 0): Promise<void> {
-  await page.addInitScript(({ delaySeconds, jumpAt }) => {
-    let context: AudioContext | null = null;
-    const taps: AudioNode[] = [];
-    const connect = AudioNode.prototype.connect as (...a: unknown[]) => unknown;
-    AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
-      if (args[0] instanceof AudioDestinationNode) {
-        context = this.context as AudioContext;
-        if (!taps.length) {
-          const delay = new DelayNode(context, { maxDelayTime: 1, delayTime: delaySeconds });
-          taps.push(delay);
-          if (jumpAt) setTimeout(() => (delay.delayTime.value = delaySeconds + 0.04), jumpAt * 1000);
-        }
-        connect.call(this, taps[0], args[1]);
-      }
-      return connect.apply(this, args);
-    } as typeof AudioNode.prototype.connect;
-    navigator.mediaDevices.getUserMedia = async () => {
-      const out = new MediaStreamAudioDestinationNode(context!, { channelCount: 1 });
-      connect.call(taps[0], out);
-      return out.stream;
-    };
-  }, { delaySeconds: seconds, jumpAt });
-}
+import { loopback } from './loopback';
 
 const status = (page: Page) => page.locator('#status-text');
 
@@ -39,7 +14,7 @@ function watchErrors(page: Page): string[] {
 test('measures the delay, then lines up a recording with the click', async ({ page }) => {
   const errors = watchErrors(page);
   await loopback(page, 0.15);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await expect(page.locator('#rec-short')).toBeDisabled();
 
   await page.click('#calibrate');
@@ -76,7 +51,7 @@ test('measures the delay, then lines up a recording with the click', async ({ pa
 
 test('results survive closing the page, and stopping early is handled', async ({ page }) => {
   await loopback(page, 0.05);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await page.reload();
@@ -96,7 +71,7 @@ test('results survive closing the page, and stopping early is handled', async ({
 
 test('opens a real microphone stream and refuses a calibration it cannot hear', async ({ page }) => {
   const errors = watchErrors(page);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Try again', { timeout: 20_000 });
   await expect(page.locator('#cal-result')).toBeVisible();
@@ -107,7 +82,7 @@ test('explains a refused microphone', async ({ page }) => {
   await page.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('no', 'NotAllowedError'));
   });
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(page.locator('#notices')).toContainText('allow the microphone');
   await expect(page.locator('#calibrate')).toBeEnabled();
@@ -115,7 +90,7 @@ test('explains a refused microphone', async ({ page }) => {
 
 test('a three-minute recording does not drift', async ({ page }) => {
   await loopback(page, 0.15);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
   await page.click('#rec-long');
@@ -127,7 +102,7 @@ test('a three-minute recording does not drift', async ({ page }) => {
 
 test('an unsteady delay is reported chirp by chirp and still allows recording', async ({ page }) => {
   await loopback(page, 0.1, 8);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Measured, but uneven', { timeout: 20_000 });
   await expect(page.locator('#cal-result')).toContainText('differed by 40.0 ms');
@@ -142,7 +117,7 @@ test('an unsteady delay is reported chirp by chirp and still allows recording', 
 
 test('a jump soon after the sound starts does not reach the measurement', async ({ page }) => {
   await loopback(page, 0.1, 2.2);
-  await page.goto('./');
+  await page.goto('./timing.html');
   await page.click('#calibrate');
   await expect(status(page)).toHaveText('Delay measured', { timeout: 20_000 });
 });

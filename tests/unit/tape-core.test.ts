@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { makeClick } from '../../src/audio/tape-core';
+import { makeClick, TapeCore } from '../../src/audio/tape-core';
 import { findSound } from '../../src/audio/correlate';
 import { checkClicks } from '../../src/audio/timing-check';
 import { Loopback, RATE } from './simulate';
@@ -97,6 +97,44 @@ describe('tape', () => {
     sim.run(1280);
     expect(sim.tape.takeFinished).toBe(true);
     expect(sim.tape.takeEnd).toBe(0);
+  });
+
+  it('silences only the track being replaced, and only while recording', () => {
+    const tape = new TapeCore(RATE, 2);
+    for (const t of [0, 1]) tape.setTrackBlock(t, 0, new Float32Array(tape.blockSize).fill(0.5));
+    tape.setTakeBlock(0, new Float32Array(tape.takeBlockSize));
+    const out = [new Float32Array(128), new Float32Array(128)];
+    tape.play(0);
+    tape.record(500, 1);
+    tape.process(null, out, new Float32Array(128));
+    expect([out[0][5], out[1][5]]).toEqual([0.5, 0]);
+    tape.stopRecording();
+    tape.process(null, out, new Float32Array(128));
+    expect([out[0][5], out[1][5]]).toEqual([0.5, 0.5]);
+  });
+
+  it('shifts a track later by its offset', () => {
+    const tape = new TapeCore(RATE, 1);
+    const block = new Float32Array(tape.blockSize);
+    block[10] = 1;
+    tape.setTrackBlock(0, 0, block);
+    tape.setOffset(0, 48);
+    const out = new Float32Array(128);
+    tape.play(0);
+    tape.process(null, [out], new Float32Array(128));
+    expect(out.indexOf(1)).toBe(58);
+  });
+
+  it('announces each take block once it is full', () => {
+    const sim = new Loopback(500);
+    sim.tape.play(0);
+    sim.tape.record(500);
+    sim.run(1.9 * RATE);
+    expect(sim.tape.doneBlock).toBe(-1);
+    sim.run(0.2 * RATE);
+    expect(sim.tape.doneBlock).toBe(0);
+    sim.run(2 * RATE);
+    expect(sim.tape.doneBlock).toBe(1);
   });
 
   it('refuses speed and loop changes during a take', () => {

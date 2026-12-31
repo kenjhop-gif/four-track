@@ -1,16 +1,17 @@
 import workletUrl from './tape.worklet.ts?worker&url';
-import { BLOCK_SECONDS, MAX_SECONDS } from './tape-core';
+import { BLOCK_SECONDS, MAX_SECONDS, TAKE_BLOCK_SECONDS } from './tape-core';
 import type { ClickSettings } from './tape-core';
-import type { FromWorklet, ToWorklet } from './messages';
+import { TRACKS } from './messages';
+import type { Blocks, FromWorklet, ToWorklet } from './messages';
 import { makeTestSignal, measureDelay } from './calibration';
 import type { CalibrationResult } from './calibration';
 import { checkTone, makeTone } from './tone-check';
 import type { ToneReport } from './tone-check';
 
 export interface Take {
-  audio: Float32Array;
-  /** First recorded sample. Later than 0 only if recording began part way in. */
+  /** First and one past the last recorded sample, as places on the tape. Both 0 if nothing was recorded. */
   start: number;
+  end: number;
   lostSamples: number;
   /** Times the phone failed to deliver sound in time, if the browser reports it. */
   dropouts: number | null;
@@ -28,8 +29,19 @@ export interface Status {
   position: number;
   playing: boolean;
   recording: boolean;
+  /** Input level, then the level of each track. */
   peak: number;
+  tracks: number[];
 }
+
+export interface TrackMix {
+  level: number;
+  pan: number;
+  audible: boolean;
+}
+
+/** Receives each stretch of a recording as soon as it is complete. */
+export type TakeSink = (index: number, data: Float32Array) => void;
 
 /** An error whose message is written for the user. */
 export class UserError extends Error {}
@@ -63,6 +75,8 @@ export class Engine {
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private micOpenedAt = 0;
+  private readonly strips: { level: GainNode; pan: StereoPannerNode }[] = [];
+  private sink: TakeSink = () => {};
   private suppliedBlocks = 0;
   private capturing = false;
   private waiting: ((m: FromWorklet) => void) | null = null;
@@ -108,13 +122,18 @@ export class Engine {
       }
       const node = new AudioWorkletNode(ctx, 'tape', {
         numberOfInputs: 1,
-        numberOfOutputs: 2,
-        outputChannelCount: [1, 1],
+        numberOfOutputs: TRACKS + 1,
+        outputChannelCount: new Array<number>(TRACKS + 1).fill(1),
         channelCount: 1,
         channelCountMode: 'explicit',
       });
-      node.connect(ctx.destination, 0);
-      node.connect(ctx.destination, 1);
+      for (let t = 0; t < TRACKS; t++) {
+        const level = new GainNode(ctx);
+        const pan = new StereoPannerNode(ctx);
+        node.connect(level, t).connect(pan).connect(ctx.destination);
+        this.strips.push({ level, pan });
+      }
+      node.connect(ctx.destination, TRACKS);
       node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
       this.ctx = ctx;
       this.node = node;
@@ -181,6 +200,13 @@ export class Engine {
     this.mic = null;
   }
 
+  /** Names the current input and output together, because each pair has its own delay. */
+  async describeDevices(): Promise<{ name: string; inputs: MediaDeviceInfo[] }> {
+    const { inputs, outputs } = await this.devices();
+    const out = outputs.find((d) => d.deviceId === 'default')?.label || outputs.map((d) => d.label).filter(Boolean).join(', ') || 'default output';
+    return { name: `${this.mic?.label ?? 'Microphone'} with ${out}`, inputs };
+  }
+
   async devices(): Promise<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }> {
     const all = (await navigator.mediaDevices?.enumerateDevices?.()) ?? [];
     return {
@@ -209,14 +235,17 @@ export class Engine {
     return (await reply).capture;
   }
 
-  /** Records from `from` (negative for a count-in) until finishRecording(). */
-  startRecording(from: number, delay: number): void {
-    this.suppliedBlocks = 0;
+  /**
+   * Records from `from` (negative for a count-in) until finishRecording(). `sink` is given the
+   * audio in two-second stretches while recording runs, so it can be saved as it arrives.
+   */
+  startRecording(from: number, delay: number, track: number, sink: TakeSink): void {
+    this.sink = sink;
+    this.suppliedBlocks = Math.floor(Math.max(0, from) / (this.sampleRate * TAKE_BLOCK_SECONDS));
     this.capturing = true;
-    this.supplyBlocks(0);
-    this.post({ type: 'trackBlocks', blocks: new Array(MAX_SECONDS / BLOCK_SECONDS).fill(null) });
+    this.supplyBlocks(from);
     this.dropoutsAtStart = this.dropouts();
-    this.post({ type: 'play', from, recordDelay: delay });
+    this.post({ type: 'play', from, record: { delay, track } });
   }
   private dropoutsAtStart: number | null = null;
 
@@ -229,29 +258,38 @@ export class Engine {
     } finally {
       this.capturing = false;
     }
-    const audio = new Float32Array(m.end);
-    const size = this.sampleRate * BLOCK_SECONDS;
-    m.blocks.forEach((b, i) => {
-      if (b && i * size < m.end) audio.set(b.subarray(0, Math.min(size, m.end - i * size)), i * size);
-    });
     const now = this.dropouts();
     return {
-      audio,
       start: Math.min(m.start, m.end),
+      end: m.end,
       lostSamples: m.lost,
       dropouts: now === null || this.dropoutsAtStart === null ? null : now - this.dropoutsAtStart,
     };
   }
 
-  play(audio: Float32Array): void {
-    const size = this.sampleRate * BLOCK_SECONDS;
-    const blocks: (Float32Array | null)[] = new Array(MAX_SECONDS / BLOCK_SECONDS).fill(null);
-    for (let i = 0; i * size < audio.length; i++) {
-      blocks[i] = new Float32Array(size);
-      blocks[i]!.set(audio.subarray(i * size, (i + 1) * size));
-    }
-    this.post({ type: 'trackBlocks', blocks }, blocks.flatMap((b) => (b ? [b.buffer] : [])));
-    this.post({ type: 'play', from: 0, recordDelay: null });
+  /** Gives the tape a track's audio in ten-second blocks. The memory is moved, not copied. */
+  setTrack(track: number, blocks: Blocks): void {
+    const all: Blocks = new Array(MAX_SECONDS / BLOCK_SECONDS).fill(null);
+    blocks.forEach((b, i) => (all[i] = b));
+    this.post({ type: 'track', track, blocks: all }, blocks.flatMap((b) => (b ? [b.buffer] : [])));
+  }
+
+  setOffset(track: number, samples: number): void {
+    this.post({ type: 'offset', track, samples });
+  }
+
+  setMix(mix: TrackMix[]): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    mix.forEach((m, t) => {
+      // A short glide, because a sudden change of level clicks.
+      this.strips[t].level.gain.setTargetAtTime(m.audible ? m.level : 0, now, 0.01);
+      this.strips[t].pan.pan.setTargetAtTime(m.pan, now, 0.01);
+    });
+  }
+
+  play(from: number): void {
+    this.post({ type: 'play', from, record: null });
   }
 
   stop(): void {
@@ -273,19 +311,21 @@ export class Engine {
     if (m.type === 'status') {
       if (this.capturing) this.supplyBlocks(m.position);
       this.onStatus(m);
+    } else if (m.type === 'takeBlock') {
+      this.sink(m.index, m.data);
     } else {
       this.waiting?.(m);
     }
   }
 
-  /** Keeps at least one spare block, ten seconds, ahead of the playhead. */
+  /** Keeps at least two spare blocks, four seconds, ahead of the playhead. */
   private supplyBlocks(position: number): void {
-    const size = this.sampleRate * BLOCK_SECONDS;
-    const wanted = Math.min(MAX_SECONDS / BLOCK_SECONDS, Math.floor(Math.max(0, position) / size) + 2);
+    const size = this.sampleRate * TAKE_BLOCK_SECONDS;
+    const wanted = Math.min(MAX_SECONDS / TAKE_BLOCK_SECONDS, Math.floor(Math.max(0, position) / size) + 4);
     while (this.suppliedBlocks < wanted) {
       // Writing to it here makes the phone set the memory aside now, not later on the audio thread.
       const data = new Float32Array(size).fill(0);
-      this.post({ type: 'takeBlock', index: this.suppliedBlocks++, data }, [data.buffer]);
+      this.post({ type: 'takeMemory', index: this.suppliedBlocks++, data }, [data.buffer]);
     }
   }
 

@@ -1,4 +1,5 @@
 import { TapeCore } from './tape-core';
+import { TRACKS } from './messages';
 import type { FromWorklet, ToWorklet } from './messages';
 
 // The DOM type library does not describe the worklet's own global scope.
@@ -9,8 +10,8 @@ declare const AudioWorkletProcessor: { new (): { readonly port: MessagePort } };
 const UPDATES_PER_SECOND = 30;
 
 class TapeProcessor extends AudioWorkletProcessor {
-  private readonly core = new TapeCore(sampleRate);
-  private readonly trackOut: Float32Array[] = [new Float32Array(0)];
+  private readonly core = new TapeCore(sampleRate, TRACKS);
+  private readonly trackOut: Float32Array[] = Array.from({ length: TRACKS }, () => new Float32Array(0));
   private capture: Float32Array | null = null;
   private sinceUpdate = 0;
   private wasPlaying = false;
@@ -28,16 +29,19 @@ class TapeProcessor extends AudioWorkletProcessor {
         break;
       case 'play':
         core.play(m.from);
-        if (m.recordDelay !== null) core.record(m.recordDelay);
+        if (m.record) core.record(m.record.delay, m.record.track);
         break;
       case 'stop':
         core.stop();
         break;
-      case 'takeBlock':
+      case 'takeMemory':
         core.setTakeBlock(m.index, m.data);
         break;
-      case 'trackBlocks':
-        for (let i = 0; i < m.blocks.length; i++) core.setTrackBlock(0, i, m.blocks[i]);
+      case 'track':
+        for (let i = 0; i < m.blocks.length; i++) core.setTrackBlock(m.track, i, m.blocks[i]);
+        break;
+      case 'offset':
+        core.setOffset(m.track, m.samples);
         break;
       case 'probe':
         this.capture = m.capture;
@@ -52,10 +56,14 @@ class TapeProcessor extends AudioWorkletProcessor {
 
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const core = this.core;
-    const click = outputs[1][0];
-    this.trackOut[0] = outputs[0][0];
+    const click = outputs[TRACKS][0];
+    for (let t = 0; t < TRACKS; t++) this.trackOut[t] = outputs[t][0];
     core.process(inputs[0].length > 0 ? inputs[0][0] : null, this.trackOut, click);
 
+    if (core.doneBlock >= 0) {
+      this.sendBlock(core.doneBlock);
+      core.doneBlock = -1;
+    }
     if (core.takeFinished) {
       core.takeFinished = false;
       this.sendTake();
@@ -76,24 +84,28 @@ class TapeProcessor extends AudioWorkletProcessor {
         playing: core.playing,
         recording: core.takeActive,
         peak: core.inputPeak,
+        tracks: Array.from(core.trackPeaks),
       });
       core.inputPeak = 0;
+      core.trackPeaks.fill(0);
     }
     return true;
   }
 
-  /** Runs once, after the take is complete. Hands the memory back rather than copying it. */
+  /** Hands the memory itself back, so nothing is copied here. */
+  private sendBlock(index: number): void {
+    const data = this.core.getTakeBlock(index);
+    if (!data) return;
+    this.core.setTakeBlock(index, null);
+    this.send({ type: 'takeBlock', index, data }, [data.buffer]);
+  }
+
+  /** Runs once, after the take is complete. */
   private sendTake(): void {
     const core = this.core;
-    const blocks: (Float32Array | null)[] = [];
-    const transfer: Transferable[] = [];
-    for (let i = 0; i * core.blockSize < core.maxLength; i++) {
-      const block = core.getTakeBlock(i);
-      blocks.push(block);
-      if (block) transfer.push(block.buffer);
-      core.setTakeBlock(i, null);
-    }
-    this.send({ type: 'take', blocks, start: core.takeStart, end: core.takeEnd, lost: core.lostSamples }, transfer);
+    if (core.takeEnd > 0) this.sendBlock(Math.floor((core.takeEnd - 1) / core.takeBlockSize));
+    for (let i = 0; i * core.takeBlockSize < core.maxLength; i++) core.setTakeBlock(i, null);
+    this.send({ type: 'take', start: core.takeStart, end: core.takeEnd, lost: core.lostSamples });
   }
 }
 

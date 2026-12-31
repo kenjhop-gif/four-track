@@ -1,17 +1,20 @@
 # Four-Track
 
-A personal four-track recorder for the browser. This is stage 1, the timing test: it measures the
-phone's round-trip delay and checks that recordings line up with a click.
+A personal four-track recorder for the browser. This is stage 2: four tracks, songs, automatic saving,
+undo, crash recovery, background colours and offline use.
 
     npm install
     npm run dev        # try it on this computer
-    npm test           # timing tests with a simulated delay
+    npm test           # timing, song and colour tests
     npm run test:e2e   # production build in Chrome (one test takes 3 minutes)
 
-Set `CHROME_PATH` to use an installed Chrome for the last one.
+Set `CHROME_PATH` to use an installed Chrome for the last one, and `LIVE_URL` to test a published copy.
 
-The microphone only works over https or on localhost. Recordings and results stay on the device.
+The microphone only works over https or on localhost. Recordings stay on the device.
 
-- `src/audio/tape-core.ts` is the tape: playhead, loop, speed, delay correction and click.
-- `src/audio/calibration.ts` finds the delay. `src/audio/timing-check.ts` measures a recording.
-- `src/timing-log.ts` decides whether each phone check has passed.
+- `src/audio/` is the sound. `tape-core.ts` is the tape: playhead, tracks, delay correction and click.
+  `calibration.ts` finds the round-trip delay.
+- `src/storage/` keeps songs in the browser's private file storage, through a worker.
+- `src/recorder.ts` is what the recorder does. `src/ui/` is how it looks.
+- `src/theme/` works out readable colours for any background.
+- `timing.html` is the stage 1 timing test, linked from Settings.

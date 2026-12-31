@@ -8,6 +8,8 @@
  */
 
 export const BLOCK_SECONDS = 10;
+/** Takes use smaller blocks, because each one is saved as soon as it is full. */
+export const TAKE_BLOCK_SECONDS = 2;
 export const MAX_SECONDS = 360;
 /** Half-width of the interpolation kernel, in samples, at full bandwidth. */
 const KERNEL_HALF = 8;
@@ -73,6 +75,7 @@ export function makeClick(sampleRate: number, accent: boolean): Float32Array {
 
 export class TapeCore {
   readonly blockSize: number;
+  readonly takeBlockSize: number;
   readonly maxLength: number;
 
   /** Absolute frame count since the tape was created. */
@@ -92,6 +95,16 @@ export class TapeCore {
   /** Goes true when a take has captured its last delayed sample. The caller resets it. */
   takeFinished = false;
   probeFinished = false;
+  /** A take block that is full and will not be written again in this pass. The caller resets it to -1. */
+  doneBlock = -1;
+  /** Highest value played on each track since the caller last reset it. */
+  readonly trackPeaks: Float32Array;
+
+  private openBlock = -1;
+  /** The track being replaced. It stays silent while the recording runs. */
+  private armed = -1;
+  /** How far each track is shifted later, in samples. */
+  private readonly offsets: Float64Array;
 
   private speed = 1;
   private loop: Loop = { on: false, start: 0, end: 0 };
@@ -117,9 +130,12 @@ export class TapeCore {
   constructor(readonly sampleRate: number, trackCount = 1) {
     this.blockSize = sampleRate * BLOCK_SECONDS;
     this.maxLength = sampleRate * MAX_SECONDS;
+    this.takeBlockSize = sampleRate * TAKE_BLOCK_SECONDS;
+    this.trackPeaks = new Float32Array(trackCount);
+    this.offsets = new Float64Array(trackCount);
     const blocks = MAX_SECONDS / BLOCK_SECONDS;
     this.tracks = Array.from({ length: trackCount }, () => new Array<Float32Array | null>(blocks).fill(null));
-    this.take = new Array<Float32Array | null>(blocks).fill(null);
+    this.take = new Array<Float32Array | null>(MAX_SECONDS / TAKE_BLOCK_SECONDS).fill(null);
     this.clickHigh = makeClick(sampleRate, true);
     this.clickLow = makeClick(sampleRate, false);
   }
@@ -128,6 +144,10 @@ export class TapeCore {
 
   setTrackBlock(track: number, index: number, data: Float32Array | null): void {
     this.tracks[track][index] = data;
+  }
+
+  setOffset(track: number, samples: number): void {
+    this.offsets[track] = samples;
   }
 
   setTakeBlock(index: number, data: Float32Array | null): void {
@@ -174,8 +194,11 @@ export class TapeCore {
    * Start capturing from this frame. `delay` is the round-trip delay in samples and may be
    * fractional. With the loop on, one pass is captured and playback then continues.
    */
-  record(delay: number): boolean {
+  record(delay: number, track = -1): boolean {
     if (this.takeActive) return false;
+    this.armed = track;
+    this.openBlock = -1;
+    this.doneBlock = -1;
     this.delay = Math.min(this.sampleRate, Math.max(0, delay));
     this.tail = Math.ceil(this.delay) + WRITE_MARGIN + 1;
     this.recordFrom = this.frame;
@@ -218,7 +241,13 @@ export class TapeCore {
       if (this.playing) {
         const at = this.position;
         this.history[this.frame & HISTORY_MASK] = at;
-        for (let t = 0; t < trackOut.length; t++) trackOut[t][i] = this.readTrack(this.tracks[t], at);
+        for (let t = 0; t < trackOut.length; t++) {
+          const silent = t === this.armed && this.takeActive && this.frame < this.recordUntil;
+          const v = silent ? 0 : this.readTrack(this.tracks[t], at - this.offsets[t]);
+          trackOut[t][i] = v;
+          const size = Math.abs(v);
+          if (size > this.trackPeaks[t]) this.trackPeaks[t] = size;
+        }
         if (this.click.on) monitor = this.clickAt(at);
         this.position = this.advance(at);
       } else {
@@ -266,12 +295,17 @@ export class TapeCore {
     for (let q = Math.ceil(from); q < to; q++) {
       const at = on && from < end && q >= end ? q - (end - start) : q;
       if (at < 0 || at >= this.maxLength) continue; // before the song starts, or past its limit
-      const block = this.take[Math.floor(at / this.blockSize)];
+      const index = Math.floor(at / this.takeBlockSize);
+      if (index !== this.openBlock) {
+        this.doneBlock = this.openBlock;
+        this.openBlock = index;
+      }
+      const block = this.take[index];
       if (!block) {
         this.lostSamples++;
         continue;
       }
-      block[at % this.blockSize] = this.readInput(due + (q - from) / speed + this.delay, Math.min(1, speed));
+      block[at % this.takeBlockSize] = this.readInput(due + (q - from) / speed + this.delay, Math.min(1, speed));
       if (at < this.takeStart) this.takeStart = at;
       if (at + 1 > this.takeEnd) this.takeEnd = at + 1;
     }
