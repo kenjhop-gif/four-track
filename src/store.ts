@@ -5,6 +5,8 @@ export interface SavedDelay {
   spreadMs: number;
   at: string;
   session: string;
+  /** The chirps disagreed, so this is only good enough for finding out why. */
+  rough?: boolean;
 }
 
 interface Saved {

@@ -5,9 +5,17 @@ export interface Match {
   offset: number;
   /** How far the match stands above everything else in the searched area. Noise alone gives about 4. */
   clarity: number;
+  /** How much the recorded sound has the same shape as the one looked for, from 0 to 1. */
+  likeness: number;
 }
 
 export const MIN_CLARITY = 6;
+/** Headphones and microphones colour the sound, so this is well below 1. Other noises score lower still. */
+export const MIN_LIKENESS = 0.3;
+
+export function isHeard(m: Match): boolean {
+  return m.clarity >= MIN_CLARITY && m.likeness >= MIN_LIKENESS;
+}
 
 function fft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
@@ -65,7 +73,7 @@ export function findSound(area: Float32Array, sound: Float32Array, lags: number,
   // Absolute value, because some microphones and headphones flip the signal upside down.
   for (let i = 1; i < lags; i++) if (Math.abs(ar[i]) > Math.abs(ar[best])) best = i;
   const peak = Math.abs(ar[best]);
-  if (peak < 1e-9) return { offset: 0, clarity: 0 };
+  if (peak < 1e-9) return { offset: 0, clarity: 0, likeness: 0 };
 
   let sum = 0;
   let count = 0;
@@ -83,7 +91,21 @@ export function findSound(area: Float32Array, sound: Float32Array, lags: number,
     const bend = l - 2 * peak + r;
     if (bend < 0) fraction = (0.5 * (l - r)) / bend;
   }
-  return { offset: best + fraction, clarity: peak / Math.max(floor, peak * 1e-6) };
+
+  let dot = 0;
+  let own = 0;
+  let heard = 0;
+  for (let i = 0; i < sound.length; i++) {
+    const v = area[best + i] ?? 0;
+    dot += v * sound[i];
+    own += sound[i] * sound[i];
+    heard += v * v;
+  }
+  return {
+    offset: best + fraction,
+    clarity: peak / Math.max(floor, peak * 1e-6),
+    likeness: heard > 0 ? Math.abs(dot) / Math.sqrt(own * heard) : 0,
+  };
 }
 
 export function median(values: number[]): number {

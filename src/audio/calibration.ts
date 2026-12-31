@@ -1,11 +1,11 @@
-import { findSound, median, MIN_CLARITY, peakOf } from './correlate';
+import { findSound, isHeard, median, peakOf } from './correlate';
 
-const BURSTS = 7;
+export const BURSTS = 12;
 const LEAD_SECONDS = 0.6; // lets the microphone settle after it opens
 const GAP_SECONDS = 0.8;
 const MAX_DELAY_SECONDS = 0.7;
 export const MAX_SPREAD_MS = 2;
-const MIN_GOOD = 5;
+const MIN_GOOD = 9;
 const QUIET = 0.004;
 
 /** A short rising sweep. Its sharp correlation peak survives headphones and small microphones. */
@@ -44,7 +44,10 @@ export interface CalibrationResult {
   delayMs: number;
   /** Largest minus smallest, in milliseconds. */
   spreadMs: number;
-  eachMs: number[];
+  /** Every chirp in order, in milliseconds. null means it was not heard clearly. */
+  eachMs: (number | null)[];
+  /** How closely each recorded chirp matched the real one, from 0 to 1. */
+  likeness: number[];
   peak: number;
 }
 
@@ -53,19 +56,23 @@ export function measureDelay(capture: Float32Array, sampleRate: number): Calibra
   const lags = Math.round(sampleRate * MAX_DELAY_SECONDS);
   const guard = Math.round(sampleRate * 0.02);
   const found: number[] = [];
+  const eachMs: (number | null)[] = [];
+  const likeness: number[] = [];
   for (let b = 0; b < BURSTS; b++) {
     const area = capture.subarray(burstStart(b, sampleRate));
     const match = findSound(area, sweep, lags, guard);
-    if (match.clarity >= MIN_CLARITY) found.push(match.offset);
+    const heard = isHeard(match);
+    likeness.push(Math.round(match.likeness * 100) / 100);
+    if (heard) found.push(match.offset);
+    eachMs.push(heard ? (match.offset / sampleRate) * 1000 : null);
   }
   const peak = peakOf(capture);
   const delay = median(found);
-  const eachMs = found.map((d) => (d / sampleRate) * 1000);
-  const spreadMs = found.length ? Math.max(...eachMs) - Math.min(...eachMs) : NaN;
+  const spreadMs = found.length ? ((Math.max(...found) - Math.min(...found)) / sampleRate) * 1000 : NaN;
   let problem: CalibrationProblem | null = null;
   if (peak < 1e-5) problem = 'silent';
   else if (peak < QUIET) problem = 'quiet';
   else if (found.length < MIN_GOOD) problem = 'unclear';
   else if (spreadMs > MAX_SPREAD_MS) problem = 'uneven';
-  return { ok: problem === null, problem, delay, delayMs: (delay / sampleRate) * 1000, spreadMs, eachMs, peak };
+  return { ok: problem === null, problem, delay, delayMs: (delay / sampleRate) * 1000, spreadMs, eachMs, likeness, peak };
 }

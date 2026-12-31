@@ -1,6 +1,24 @@
 import { makeClick } from './tape-core';
 import type { ClickSettings } from './tape-core';
-import { findSound, median, MIN_CLARITY } from './correlate';
+import { findSound, isHeard, median } from './correlate';
+
+export interface Shift {
+  /** Seconds into the recording, and where the click landed from then on. */
+  at: number;
+  ms: number;
+}
+
+/** Reduces the clicks to the moments the timing moved by more than 1 ms. The first entry is the start. */
+export function findShifts(offsets: { position: number; ms: number }[], sampleRate: number): Shift[] {
+  const out: Shift[] = [];
+  for (const o of offsets) {
+    const last = out.at(-1);
+    if (!last || Math.abs(o.ms - last.ms) > 1) {
+      out.push({ at: Math.round((o.position / sampleRate) * 10) / 10, ms: Math.round(o.ms * 100) / 100 });
+    }
+  }
+  return out;
+}
 
 export interface TimingReport {
   /** Clicks that should be in the recording, and how many were found. */
@@ -34,7 +52,7 @@ export function checkClicks(recording: Float32Array, click: ClickSettings, sampl
     if (at + reach + sound.length > recording.length) break;
     expected++;
     const match = findSound(recording.subarray(from), sound, reach * 2 + 1, guard);
-    if (match.clarity < MIN_CLARITY) continue;
+    if (!isHeard(match)) continue;
     offsets.push({ position: at, ms: ((from + match.offset - beat * beatLength) / sampleRate) * 1000 });
   }
   const ms = offsets.map((o) => o.ms);

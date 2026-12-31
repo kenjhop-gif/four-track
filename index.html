@@ -13,6 +13,7 @@
       <header>
         <h1>Four-Track timing test</h1>
         <p>This checks whether your phone can line up recordings accurately. Use wired headphones. Bluetooth will not work for this.</p>
+        <p class="hint">Version 2</p>
       </header>
 
       <div id="status" class="status" role="status" aria-live="polite">
@@ -25,9 +26,10 @@
 
       <section aria-labelledby="h-cal">
         <h2 id="h-cal">1. Measure the delay</h2>
-        <p>Plug in the headphones, set the volume to about half, and hold one earpiece right against the phone's microphone, usually at the bottom edge. You will hear seven chirps.</p>
+        <p>Plug in the headphones, set the volume to about half, and hold one earpiece right against the phone's microphone, usually at the bottom edge. You will hear twelve chirps.</p>
         <button id="calibrate" type="button" class="main">Measure delay</button>
         <p id="cal-result" class="result" hidden></p>
+        <p id="cal-each" class="hint" hidden></p>
       </section>
 
       <section aria-labelledby="h-rec">

@@ -10,6 +10,10 @@ export interface CalibrationEntry {
   problem: string | null;
   delayMs: number | null;
   spreadMs: number | null;
+  /** Added in version 2, so older entries do not have it. */
+  eachMs?: (number | null)[];
+  likeness?: number[];
+  peak?: number;
 }
 
 export interface RecordingEntry {
@@ -28,6 +32,9 @@ export interface RecordingEntry {
   nudgeMs: number;
   micKeptOpen: boolean;
   dropouts: number | null;
+  /** Moments the timing moved, and whether an uneven measurement was used. Added in version 2. */
+  shifts?: { at: number; ms: number }[];
+  roughDelay?: boolean;
 }
 
 export type Entry = CalibrationEntry | RecordingEntry;

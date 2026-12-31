@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeTestSignal, measureDelay } from '../../src/audio/calibration';
-import { checkClicks } from '../../src/audio/timing-check';
+import { checkClicks, findShifts } from '../../src/audio/timing-check';
 import { makeClick } from '../../src/audio/tape-core';
 import { Loopback, RATE } from './simulate';
 
@@ -35,12 +35,24 @@ describe('calibration', () => {
     expect(measureDelay(capture(9000, 0, 0.1), RATE).problem).toBe('unclear');
   });
 
+  it('is not fooled by other sounds in the room', () => {
+    const beeps = new Float32Array(makeTestSignal(RATE).length);
+    for (let i = 0; i < beeps.length; i++) {
+      const t = (i / RATE) % 0.47;
+      if (t < 0.05) beeps[i] = 0.3 * Math.sin(2 * Math.PI * 1000 * t);
+    }
+    expect(measureDelay(beeps, RATE).problem).toBe('unclear');
+  });
+
   it('asks again when the delay changes part way through', () => {
     const a = capture(9000, 0.5, 0);
     const b = capture(9150, 0.5, 0); // about 3 ms later
     const half = a.length >> 1;
     a.set(b.subarray(half), half);
     expect(measureDelay(a, RATE).problem).toBe('uneven');
+    const each = measureDelay(a, RATE).eachMs;
+    expect(each[0]).toBeCloseTo(9000 / 48, 0);
+    expect(each.at(-1)).toBeCloseTo(9150 / 48, 0);
   });
 });
 
@@ -66,6 +78,13 @@ describe('timing check', () => {
   it('reports drift', () => {
     const r = checkClicks(recording(60, (b) => -b * 4), CLICK, RATE);
     expect(r.endMs - r.startMs).toBeCloseTo((-100 * 4 * 1000) / RATE, 0);
+  });
+
+  it('finds the moment the timing jumps', () => {
+    const r = checkClicks(recording(15, (b) => (b < 12 ? 0 : 1920)), CLICK, RATE);
+    const shifts = findShifts(r.offsets, RATE);
+    expect(shifts.map((s) => s.at)).toEqual([0.5, 6]);
+    expect(shifts[1].ms).toBeCloseTo(40, 0);
   });
 
   it('finds no clicks in noise', () => {

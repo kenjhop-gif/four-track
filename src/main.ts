@@ -2,7 +2,7 @@ import './ui/style.css';
 import { Engine, UserError } from './audio/engine';
 import type { Take } from './audio/engine';
 import type { CalibrationResult } from './audio/calibration';
-import { checkClicks } from './audio/timing-check';
+import { checkClicks, findShifts } from './audio/timing-check';
 import type { TimingReport } from './audio/timing-check';
 import { heardEnough, judge, LONG_SECONDS } from './timing-log';
 import { Store } from './store';
@@ -148,15 +148,26 @@ async function calibrate(): Promise<void> {
     store.add({
       kind: 'calibration', at: new Date().toISOString(), session: SESSION, device,
       ok: r.ok, problem: r.problem, delayMs: finite(r.delayMs), spreadMs: finite(r.spreadMs),
+      eachMs: r.eachMs.map((v) => (v === null ? null : finite(v))),
+      likeness: r.likeness, peak: Math.round(r.peak * 1000) / 1000,
     });
     if (r.ok) {
       store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION });
     }
+    // Recording with a rough delay shows how the timing moves, which is what we need to find out.
+    // It never replaces a good measurement, and the calibration still counts as failed.
+    const before = store.delay(device);
+    if (r.problem === 'uneven' && (!before || before.rough)) {
+      store.setDelay(device, { delayMs: r.delayMs, spreadMs: r.spreadMs, at: new Date().toISOString(), session: SESSION, rough: true });
+    }
+    const each = $('cal-each');
+    each.hidden = !r.eachMs.some((v) => v !== null);
+    each.textContent = `Each chirp, in ms: ${r.eachMs.map((v) => (v === null ? 'not heard' : v.toFixed(1))).join(', ')}`;
     const line = $('cal-result');
     line.hidden = false;
     line.textContent = describe(r);
     releaseMic();
-    setMode('idle', r.ok ? 'Delay measured' : 'Try again');
+    setMode('idle', r.ok ? 'Delay measured' : r.problem === 'uneven' ? 'Measured, but uneven' : 'Try again');
   } catch (e) {
     fail(e);
   }
@@ -171,9 +182,9 @@ function describe(r: CalibrationResult): string {
     case 'unclear':
       return 'The chirps were not clear enough. Press the earpiece against the microphone in a quiet room, then try again.';
     case 'uneven':
-      return `The measurements differed by ${r.spreadMs.toFixed(1)} ms, which is too much. Hold the earpiece still and try again.`;
+      return `The measurements differed by ${r.spreadMs.toFixed(1)} ms, so the phone's delay is not steady. You can still record, using the middle value of ${r.delayMs.toFixed(1)} ms.`;
     case null:
-      return `The delay is ${r.delayMs.toFixed(1)} ms. The seven chirps agreed within ${r.spreadMs.toFixed(2)} ms.`;
+      return `The delay is ${r.delayMs.toFixed(1)} ms. The chirps agreed within ${r.spreadMs.toFixed(2)} ms.`;
   }
 }
 
@@ -219,7 +230,7 @@ async function finish(why: string | null = null): Promise<void> {
     const rate = engine.sampleRate;
     const report = checkClicks(take.audio, CLICK, rate);
     $('take').hidden = false;
-    $('take-result').textContent = kind === 'clap' ? 'Compare your claps with the click below.' : describeTake(report);
+    $('take-result').textContent = kind === 'clap' ? 'Compare your claps with the click below.' : describeTake(report, findShifts(report.offsets, rate).length - 1);
     const seconds = take.audio.length / rate;
     // An early stop is worth looking at, but it is not a fair run of the check.
     const wanted = kind === 'long' ? LONG_SECONDS : SHORT_SECONDS;
@@ -231,6 +242,7 @@ async function finish(why: string | null = null): Promise<void> {
         startMs: finite(report.startMs), endMs: finite(report.endMs),
         delayMs: finite(store.delay(device)!.delayMs)!, nudgeMs: store.nudge(device),
         micKeptOpen: store.keepMicOpen, dropouts: take.dropouts,
+        shifts: findShifts(report.offsets, rate).slice(0, 60), roughDelay: store.delay(device)!.rough ?? false,
       });
     }
     if (take.lostSamples) notice('error', `${take.lostSamples} samples were lost because the phone was too busy. Close other apps and try again.`);
@@ -243,11 +255,11 @@ async function finish(why: string | null = null): Promise<void> {
   }
 }
 
-function describeTake(r: TimingReport): string {
+function describeTake(r: TimingReport, moves: number): string {
   if (!heardEnough(r)) {
     return `Only ${r.found} of ${r.expected} clicks could be heard. Press the earpiece against the microphone, turn the volume up, and record again.`;
   }
-  return `Typical result: ${signed(r.medianMs)}. The furthest of ${r.found} clicks was ${signed(r.worstMs)}.`;
+  return `Typical result: ${signed(r.medianMs)}. The furthest of ${r.found} clicks was ${signed(r.worstMs)}.${moves > 0 ? ` The timing moved ${moves} time${moves > 1 ? 's' : ''} during the recording.` : ''}`;
 }
 
 function labelWave(): void {
@@ -302,6 +314,7 @@ function stopPlaying(): void {
 
 async function copyResults(): Promise<void> {
   const text = JSON.stringify({
+    version: 2,
     checks: judge([...store.log], device).map((c) => `${c.state}: ${c.title}. ${c.detail}`),
     device,
     session: SESSION,
