@@ -163,6 +163,26 @@ export class Recorder {
     this.set('idle', '');
   }
 
+  /** Goes back to the nearest of the bookmark, the loop's start and the song's start. */
+  toStart(): void {
+    if (!this.song) return;
+    const { bookmark, loop } = this.song;
+    const places = [0, bookmark ?? 0, loop.on ? loop.start : 0];
+    // While playing, a second press soon after the first goes further back.
+    const slack = this.mode === 'playing' ? RATE / 2 : 0;
+    this.seek(Math.max(...places.filter((p) => p < this.position - slack), 0));
+  }
+
+  /** Marks the playhead's place, or removes the mark if it is already there. Returns the new mark. */
+  toggleBookmark(): number | null {
+    if (!this.song) return null;
+    const at = Math.max(0, Math.round(this.position));
+    const { bookmark } = this.song;
+    const next = bookmark !== null && Math.abs(bookmark - at) < RATE / 2 ? null : at;
+    this.edit((s) => (s.bookmark = next));
+    return next;
+  }
+
   toggleClick(): void {
     if (this.locked) return;
     this.edit((s) => (s.click.on = !s.click.on));

@@ -56,20 +56,22 @@ test('a two-second punch-in during playback changes only that section, with smoo
 
   await button(page, 'Undo: Recorded Track 1').click();
   await expect(button(page, 'Undo')).toBeDisabled();
-  expect((await savedTracks(page))[0]).toEqual(before);
+  await page.waitForTimeout(500);
+  const undone = (await savedTracks(page))[0]!;
+  expect(undone.length === before!.length && undone.every((v, i) => v === before![i])).toBe(true);
 });
 
 test('counts in, records one pass of the loop on the beat, and keeps playing', async ({ page }) => {
   await loopback(page, 0.12);
   await newSong(page);
   await button(page, /^Metronome settings/).click();
-  await button(page, 'Metronome').click();
+  await button(page, 'Metronome on').click();
   await page.getByRole('slider', { name: 'Tempo' }).fill('119');
   await button(page, 'Faster by 1').click();
   await button(page, '2 bars').click();
   await page.screenshot({ path: 'test-results/edit-click.png' });
-  await button(page, 'Loop').last().click();
-  await page.locator('dialog').getByRole('button', { name: 'Loop' }).last().click();
+  await page.locator('.panel .tabs').getByRole('button', { name: 'Loop' }).click();
+  await button(page, 'Loop on').click();
   await button(page, 'Start later').click();
   await button(page, 'Start later').click();
   for (let i = 0; i < 9; i++) await button(page, 'End earlier').click();
@@ -122,8 +124,9 @@ test('merge combines tracks, frees the sources, and can be undone', async ({ pag
   await putTracks(page, [{ seconds: 2, freq: 200, level: 0.3 }, { seconds: 3, freq: 330, level: 0.2 }, { seconds: 1, freq: 500, level: 0.1 }]);
   const before = await savedTracks(page);
   await button(page, 'Mute Track 3').click();
-  await button(page, 'Merge').click();
-  const panel = page.locator('dialog');
+  await button(page, 'Menu').click();
+  await button(page, 'Merge tracks').click();
+  const panel = page.locator('.panel .page');
   await expect(panel.getByRole('button', { name: 'Track 3, muted' })).toBeDisabled();
   await panel.getByRole('button', { name: 'Track 1' }).first().click();
   await expect(panel.locator('.main')).toBeDisabled();
@@ -137,7 +140,8 @@ test('merge combines tracks, frees the sources, and can be undone', async ({ pag
   for (const i of [500, 40000, 120000]) expect(after[3]![i]).toBeCloseTo(0.8 * ((before[0]![i] ?? 0) + before[1]![i]), 5);
   await button(page, 'Undo: Merged 2 tracks').click();
   await expect(button(page, 'Undo')).toBeDisabled();
-  expect(await savedTracks(page)).toEqual(before);
+  await page.waitForTimeout(500);
+  expect(JSON.stringify(await savedTracks(page)) === JSON.stringify(before)).toBe(true);
 });
 
 test('panels change with a swipe, and holding the start button loops', async ({ browser }) => {
@@ -146,24 +150,24 @@ test('panels change with a swipe, and holding the start button loops', async ({ 
   await newSong(page);
   await putTracks(page, [{ seconds: 4, freq: 200, level: 0.3 }]);
   await button(page, 'Track 1 controls').click();
-  const swipe = (dx: number) => page.locator('dialog h2').evaluate((el, dx) => {
+  const swipe = (dx: number) => page.locator('.panel h2').evaluate((el, dx) => {
     const at = (x: number) => new Touch({ identifier: 1, target: el, clientX: x, clientY: 300 });
     el.dispatchEvent(new TouchEvent('touchstart', { touches: [at(180)], changedTouches: [at(180)], bubbles: true }));
     el.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [at(180 + dx)], bubbles: true }));
   }, dx);
   await swipe(-120);
-  await expect(page.locator('dialog h2')).toHaveText('Track 2');
+  await expect(page.locator('.panel h2')).toHaveText('Track 2');
   await swipe(120);
-  await expect(page.locator('dialog h2')).toHaveText('Track 1');
+  await expect(page.locator('.panel h2')).toHaveText('Track 1');
   await button(page, 'Done').click();
   await page.getByRole('button', { name: 'Return to start' }).click({ delay: 700 });
   await expect(button(page, 'Loop')).toHaveAttribute('aria-pressed', 'true');
   await expect(button(page, /^Loop settings/)).toHaveText('0:00 to 0:04');
   await page.screenshot({ path: 'test-results/edit-small.png' });
-  // Every control is big enough to touch.
+  // Every control is big enough to touch. Mute and solo share a strip, so they are narrower but as tall.
   const small = await page.locator('button:visible').evaluateAll((all) =>
     all.map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()] as const)
-      .filter(([, r]) => r.width < 47.5 || r.height < 47.5 || r.right > innerWidth).map(([n, r]) => `${n} ${r.width}x${r.height}`));
+      .filter(([, r]) => r.width < 38 || r.height < 47.5 || r.right > innerWidth).map(([n, r]) => `${n} ${r.width}x${r.height}`));
   expect(small).toEqual([]);
   await context.close();
 });
@@ -172,7 +176,7 @@ test('line colour changes separately from the background', async ({ page }) => {
   await newSong(page);
   await putTracks(page, [{ seconds: 4, freq: 200, level: 0.3 }]);
   const colour = () => page.evaluate(() => ['--bg', '--wave', '--edge'].map((v) => document.documentElement.style.getPropertyValue(v)));
-  await button(page, 'Colour and settings').click();
+  await button(page, 'Menu').click();
   await button(page, 'Colours').click();
   await button(page, 'Navy').click();
   await button(page, 'Lines').click();
@@ -183,4 +187,72 @@ test('line colour changes separately from the background', async ({ page }) => {
   await page.screenshot({ path: 'test-results/edit-amber.png' });
   await page.reload();
   expect(await colour()).toEqual(['#1B2A49', '#FFB000', '#FFB000']);
+});
+
+/** How strongly one pitch is present. A steady tone gives its own height. */
+function tone(audio: number[], freq: number): number {
+  let [re, im] = [0, 0];
+  audio.forEach((v, i) => {
+    re += v * Math.cos((2 * Math.PI * freq * i) / RATE);
+    im += v * Math.sin((2 * Math.PI * freq * i) / RATE);
+  });
+  return (2 * Math.hypot(re, im)) / audio.length;
+}
+
+test('every recorded track plays while another is recorded', async ({ page }) => {
+  await loopback(page, 0.12);
+  await newSong(page);
+  await putTracks(page, [{ seconds: 9, freq: 200, level: 0.2 }, { seconds: 9, freq: 330, level: 0.2 }, { seconds: 9, freq: 500, level: 0.2 }]);
+  await expect(button(page, 'Record on Track 4')).toHaveAttribute('aria-pressed', 'true');
+  await button(page, 'Record').click();
+  await measure(page);
+  await expect(state(page)).toContainText('Recording', { timeout: 10_000 });
+  await page.waitForTimeout(2500);
+  await page.screenshot({ path: 'test-results/edit-overdub.png' });
+  await button(page, 'Stop').click();
+  await expect(button(page, 'Undo: Recorded Track 4')).toBeEnabled({ timeout: 10_000 });
+  // The simulated microphone hears whatever the app plays.
+  const heard = (await savedTracks(page))[3]!.slice(RATE, 2 * RATE);
+  for (const freq of [200, 330, 500]) expect(tone(heard, freq)).toBeGreaterThan(0.08);
+  expect(tone(heard, 270)).toBeLessThan(0.01);
+});
+
+test('skips, bookmarks, knobs and faders', async ({ page }) => {
+  await newSong(page);
+  await page.screenshot({ path: 'test-results/edit-empty.png' });
+  await expect(button(page, 'Play')).toBeHidden();
+  await putTracks(page, [{ seconds: 40, freq: 200, level: 0.3 }]);
+  const clock = page.locator('.clock');
+  await button(page, 'Forward 15 seconds').click();
+  await expect(clock).toHaveText('0:15.0');
+  await button(page, 'Play').click({ delay: 700 });
+  await expect(page.getByText(/Bookmark set at 0:15/)).toBeVisible();
+  await button(page, 'Forward 15 seconds').click();
+  await button(page, 'Return to start').click();
+  await expect(clock).toHaveText('0:15.0');
+  await button(page, 'Return to start').click();
+  await expect(clock).toHaveText('0:00.0');
+  const pan = page.getByRole('slider', { name: 'Pan Track 1' });
+  const box = (await pan.boundingBox())!;
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 20, box.y - 20);
+  await page.mouse.up();
+  await expect(pan).toHaveAttribute('aria-valuetext', '50% right');
+  await pan.dblclick();
+  await expect(pan).toHaveAttribute('aria-valuetext', 'Centre');
+  await pan.press('ArrowLeft');
+  await expect(pan).toHaveAttribute('aria-valuetext', '5% left');
+  const fader = page.getByRole('slider', { name: 'Level of Track 1' });
+  const track = (await fader.boundingBox())!;
+  await page.mouse.click(track.x + track.width / 2, track.y + track.height - 8);
+  expect(Number(await fader.inputValue())).toBeLessThan(0.2);
+  await button(page, 'Help').click();
+  await page.screenshot({ path: 'test-results/edit-help.png' });
+  await button(page, 'Done').click();
+  await page.screenshot({ path: 'test-results/edit-mixer.png' });
+  await button(page, 'Track 1 controls').click();
+  await button(page, 'Play').click();
+  await expect(state(page)).toHaveText('Playing');
+  await page.screenshot({ path: 'test-results/edit-track.png' });
 });

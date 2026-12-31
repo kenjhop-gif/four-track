@@ -115,8 +115,10 @@ test('clear, undo, track settings, and managing songs', async ({ page }) => {
   await button(page, 'Track 1 controls').click();
   await page.getByRole('textbox', { name: 'Name' }).fill('Guitar');
   await page.getByRole('textbox', { name: 'Name' }).press('Tab');
-  await page.getByRole('slider', { name: 'Level' }).fill('0.5');
-  await button(page, 'Solo').click();
+  await button(page, 'Done').click();
+  await page.getByRole('slider', { name: 'Level of Guitar' }).fill('0.5');
+  await button(page, 'Solo Guitar').click();
+  await button(page, 'Guitar controls').click();
   await page.screenshot({ path: 'test-results/app-track.png' });
   await button(page, 'Clear track').click();
   await expect(page.locator('.lane-word').first()).toContainText('Empty');
@@ -149,7 +151,7 @@ test('background colours apply to all songs or to one, and are remembered', asyn
   await newSong(page);
   await recordFor(page, 2);
   const colours = async () => {
-    await button(page, 'Colour and settings').click();
+    await button(page, 'Menu').click();
     await button(page, 'Colours').click();
   };
   await colours();

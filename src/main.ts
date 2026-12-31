@@ -8,7 +8,7 @@ import { openStorage } from './storage/storage';
 import { applyColours } from './theme/apply';
 import { ask, askName, h } from './ui/dom';
 import { recorderView } from './ui/recorder-view';
-import { colourSheet, measureSheet, mixerSheet, settingsSheet, trackSheet } from './ui/sheets';
+import { colourSheet, helpSheet, measureSheet, settingsSheet } from './ui/sheets';
 import { songsView } from './ui/songs-view';
 
 const app = document.getElementById('app')!;
@@ -92,15 +92,15 @@ async function showSongs(): Promise<void> {
 async function showSong(song: Song): Promise<void> {
   await rec.close();
   const view = recorderView(rec, {
-    back: () => history.back(),
+    help: () => helpSheet(),
     rename: () => void (async () => {
       const name = await askName('Rename song', song.name);
       if (name) rec.edit((s) => (s.name = name));
     })(),
-    track: (i) => trackSheet(rec, i),
-    mixer: (page) => mixerSheet(rec, page),
     menu: () => void (async () => {
-      const answer = await ask(song.name, '', [{ key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
+      const answer = await ask(song.name, '', [{ key: 'songs', label: 'All songs' }, { key: 'merge', label: 'Merge tracks' }, { key: 'colour', label: 'Colours' }, { key: 'settings', label: 'Settings' }]);
+      if (answer === 'songs') history.back();
+      if (answer === 'merge') view.merge();
       if (answer === 'colour') colourSheet(rec, () => { paint(); view.update(); });
       if (answer === 'settings') await settingsSheet(rec, () => { paint(); view.update(); });
     })(),

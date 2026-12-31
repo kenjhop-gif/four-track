@@ -45,6 +45,8 @@ export interface Song {
   background: string | null;
   /** Colour of outlines and waveforms. null means use the app's choice. */
   lines: string | null;
+  /** A place to come back to, in samples. */
+  bookmark: number | null;
   loop: { on: boolean; start: number; end: number };
   click: { on: boolean; bpm: number; beats: number; countInBars: 0 | 1 | 2; level: number };
   tracks: Track[];
@@ -72,6 +74,7 @@ export function newSong(name: string, now = new Date()): Song {
     speed: 1,
     background: null,
     lines: null,
+    bookmark: null,
     loop: { on: false, start: 0, end: 0 },
     click: { on: false, bpm: 120, beats: 4, countInBars: 1, level: 0.7 },
     tracks: Array.from({ length: TRACK_COUNT }, (_, i) => ({

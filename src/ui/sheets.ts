@@ -4,15 +4,18 @@ import { explain } from '../recorder';
 import type { Recorder } from '../recorder';
 import { beatLength, canMerge, formatTime, MAX_BPM, MIN_BPM, RATE, snap } from '../storage/songs';
 import { AUTOMATIC, DEFAULT_BACKGROUND, LINE_PRESETS, makeTheme, parseHex, PRESETS } from '../theme/colour';
-import { h, pagedSheet, sheet, slider } from './dom';
+import { h, icon, knob, pagedSheet, pages, sheet, slider } from './dom';
+import type { Panel } from './dom';
+
+export const panText = (v: number) => (Math.abs(v) < 0.03 ? 'Centre' : `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? 'left' : 'right'}`);
 
 /** Every track's settings, one page each. */
-export function trackSheet(rec: Recorder, index: number): void {
-  const el = pagedSheet(rec.song!.tracks.map((t, i) => ({
+export function trackPanel(rec: Recorder, index: number, close: () => void): Panel {
+  return pages(rec.song!.tracks.map((t, i) => ({
     name: String(i + 1),
     title: t.name,
-    build: () => trackPage(rec, i, () => el.close()),
-  })), index);
+    build: () => trackPage(rec, i, close),
+  })), index, close);
 }
 
 function trackPage(rec: Recorder, index: number, close: () => void): Node[] {
@@ -23,22 +26,24 @@ function trackPage(rec: Recorder, index: number, close: () => void): Node[] {
     if (value) rec.editTrack(index, (t) => (t.name = value));
     else name.value = track.name;
   };
-  const solo = h('button', { type: 'button', textContent: 'Solo', attrs: { 'aria-pressed': String(track.solo) } });
-  solo.onclick = () => {
-    rec.editTrack(index, (t) => (t.solo = !t.solo));
-    solo.setAttribute('aria-pressed', String(track.solo));
-  };
   const clear = h('button', { type: 'button', className: 'danger', textContent: 'Clear track', disabled: !track.file || rec.mode !== 'idle' || rec.locked });
   clear.onclick = () => {
     close();
     void rec.clear(index).then(() => rec.onNotice('cleared', `${track.name} is cleared. Tap Undo to bring it back.`));
   };
+  const pan = knob({
+    label: 'Pan', min: -1, max: 1, step: 0.05, value: track.pan, reset: 0, centred: true, show: panText,
+    change: (v) => rec.editTrack(index, (t) => (t.pan = v)),
+  });
+  const timing = knob({
+    label: 'Timing', min: -50, max: 50, step: 1, value: track.nudgeMs, reset: 0, centred: true,
+    show: (v) => (v === 0 ? 'As recorded' : `${Math.abs(v)} ms ${v < 0 ? 'earlier' : 'later'}`),
+    change: (v) => rec.editTrack(index, (t) => (t.nudgeMs = v)),
+  });
   return [
+    h('div', { className: 'knobs' }, pan.el, timing.el),
     h('label', { className: 'field' }, h('span', { textContent: 'Name' }), name),
-    slider('Level', 0, 1.25, 0.01, track.level, percent, (v) => rec.editTrack(index, (t) => (t.level = v))),
-    slider('Pan', -1, 1, 0.05, track.pan, (v) => (Math.abs(v) < 0.03 ? 'Centre' : `${Math.round(Math.abs(v) * 100)}% ${v < 0 ? 'left' : 'right'}`), (v) => rec.editTrack(index, (t) => (t.pan = v))),
-    slider('Timing', -50, 50, 1, track.nudgeMs, (v) => (v === 0 ? 'As recorded' : `${Math.abs(v)} ms ${v < 0 ? 'earlier' : 'later'}`), (v) => rec.editTrack(index, (t) => (t.nudgeMs = v))),
-    solo, clear,
+    clear,
   ];
 }
 
@@ -59,17 +64,17 @@ function choice<T>(label: string, options: { value: T; text: string }[], now: T,
 
 export type MixerPage = 'click' | 'loop' | 'master';
 
-export function mixerSheet(rec: Recorder, page: MixerPage): void {
-  const el = pagedSheet([
+export function mixerPanel(rec: Recorder, page: MixerPage, close: () => void): Panel {
+  return pages([
     { name: 'Click', title: 'Metronome', build: () => clickPage(rec) },
     { name: 'Loop', title: 'Loop', build: () => loopPage(rec) },
-    { name: 'Master', title: 'Merge tracks', build: () => masterPage(rec, () => el.close()) },
-  ], ['click', 'loop', 'master'].indexOf(page));
+    { name: 'Merge', title: 'Merge tracks', build: () => masterPage(rec, close) },
+  ], ['click', 'loop', 'master'].indexOf(page), close);
 }
 
 function clickPage(rec: Recorder): Node[] {
   const { click } = rec.song!;
-  const on = h('button', { type: 'button', textContent: 'Metronome', attrs: { 'aria-pressed': String(click.on) } });
+  const on = h('button', { type: 'button', textContent: 'Metronome on', attrs: { 'aria-pressed': String(click.on) } });
   on.onclick = () => {
     rec.toggleClick();
     on.setAttribute('aria-pressed', String(click.on));
@@ -96,7 +101,7 @@ function clickPage(rec: Recorder): Node[] {
 
 function loopPage(rec: Recorder): Node[] {
   const { loop } = rec.song!;
-  const on = h('button', { type: 'button', textContent: 'Loop', attrs: { 'aria-pressed': String(loop.on) } });
+  const on = h('button', { type: 'button', textContent: 'Loop on', attrs: { 'aria-pressed': String(loop.on) } });
   const row = (which: 'start' | 'end') => {
     const name = which === 'start' ? 'Start' : 'End';
     const value = h('output', { className: 'loop-value' });
@@ -350,4 +355,30 @@ export async function settingsSheet(rec: Recorder, changed: () => void): Promise
     h('h3', { textContent: 'Storage' }), space,
     h('p', { className: 'hint', textContent: "Clearing Chrome's site data deletes your songs. Exporting copies arrives in a later version." }),
     h('p', { className: 'hint' }, h('a', { href: './timing.html', textContent: 'Open the timing test' })));
+}
+
+/** What each control does. */
+export function helpSheet(): void {
+  const row = (sign: Node | string, text: string) => h('li', {}, h('span', { className: 'sign' }, sign), h('span', { textContent: text }));
+  const list = (...rows: HTMLElement[]) => h('ul', { className: 'help' }, ...rows);
+  const dot = h('span', { className: 'dot red' });
+  sheet('Help',
+    h('h3', { textContent: 'Tracks' }), list(
+      row('1', "Opens that track's panel. Swipe sideways to reach the next track."),
+      row('Knob', 'Moves the track left or right. Drag up or down. Double-tap to centre it.'),
+      row('Fader', 'Sets the level. Double-tap for 100%.'),
+      row('R', 'Chooses the track to record on. The other tracks play while you record.'),
+      row('M', 'Mutes the track.'),
+      row('S', 'Plays only the tracks that have this on.')),
+    h('h3', { textContent: 'Tape' }), list(
+      row(icon('start'), 'Goes back to the bookmark, or to the start. Hold it to turn the loop on or off.'),
+      row(icon('rewind'), 'Goes back 15 seconds.'),
+      row(icon('play'), 'Plays and stops. Hold it to set a bookmark, or to remove one you are on.'),
+      row(icon('forward'), 'Goes forward 15 seconds.'),
+      row(dot, 'Records. Press it during playback to replace just that part, and again to finish.')),
+    h('h3', { textContent: 'Tools' }), list(
+      row(icon('loop'), 'Repeats a section. Recording then captures one pass of it.'),
+      row(icon('click'), 'Plays a metronome, with a count-in before recording. Tap the tempo to change it.'),
+      row(icon('undo'), 'Reverses the last recording, clear or merge.')),
+    h('p', { className: 'hint', textContent: 'Use wired headphones when you record along to other tracks. Bluetooth delays the sound too much.' }));
 }

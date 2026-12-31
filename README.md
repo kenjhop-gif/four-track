@@ -1,7 +1,7 @@
 # Four-Track
 
-A personal four-track recorder for the browser. This is stage 2: four tracks, songs, automatic saving,
-undo, crash recovery, background colours and offline use.
+A personal four-track recorder for the browser. This is stage 3: four tracks, songs, automatic
+saving, undo, crash recovery, loop, punch-in, metronome, merge, colours and offline use.
 
     npm install
     npm run dev        # try it on this computer
